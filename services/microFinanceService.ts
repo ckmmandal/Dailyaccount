@@ -537,292 +537,67 @@ export const findActiveDuplicateSaving = (
   });
 };
 
-const DEFAULT_CENTERS: MFCenter[] = [
-  {
-    id: 'cnt-1',
-    code: 'C-001',
-    name: 'Center 01 (Janaki Chowk)',
-    location: 'Janakpur Ward 4',
-    branch: 'Ratauli Central Head Office',
-    meetingDay: 'Day 15th',
-    status: 'ACTIVE',
-    fieldOfficer: 'Ramesh Sharma',
-    contactNo: '9845012345',
-    createdAt: '2024-01-10'
-  },
-  {
-    id: 'cnt-2',
-    code: 'C-002',
-    name: 'Center 02 (Shree Ram Chowk)',
-    location: 'Ratauli Bazaar',
-    branch: 'Ratauli Central Head Office',
-    meetingDay: 'Day 20th',
-    status: 'ACTIVE',
-    fieldOfficer: 'Sita Ram Yadav',
-    contactNo: '9845098765',
-    createdAt: '2024-02-15'
-  },
-  {
-    id: 'cnt-3',
-    code: 'C-003',
-    name: 'Center 03 (Mahabir Chowk)',
-    location: 'Pipra Ward 2',
-    branch: 'Pipra Branch',
-    meetingDay: 'Day 10th',
-    status: 'ACTIVE',
-    fieldOfficer: 'Prakash Mandal',
-    contactNo: '9845022334',
-    createdAt: '2024-03-01'
-  }
+// Legacy demo/sample data removed — Micro-Finance relies strictly on real user/Supabase records.
+const DEFAULT_CENTERS: MFCenter[] = [];
+const DEFAULT_GROUPS: MFSamuhGroup[] = [];
+const DEFAULT_MEMBERS: MFMember[] = [];
+const DEFAULT_SAVINGS: MFSavingsRecord[] = [];
+const DEFAULT_LOANS: MFLoanRecord[] = [];
+
+const LEGACY_DEMO_CENTER_SIGNATURES: Array<{ id: string; code: string; name: string }> = [
+  { id: 'cnt-1', code: 'C-001', name: 'Center 01 (Janaki Chowk)' },
+  { id: 'cnt-2', code: 'C-002', name: 'Center 02 (Shree Ram Chowk)' },
+  { id: 'cnt-3', code: 'C-003', name: 'Center 03 (Mahabir Chowk)' },
 ];
 
-const DEFAULT_GROUPS: MFSamuhGroup[] = [
-  {
-    id: 'grp-1',
-    code: 'G-001',
-    name: 'Laxmi Mahila Samuh',
-    centerId: 'cnt-1',
-    centerName: 'Center 01 (Janaki Chowk)',
-    place: 'Janakpur Ward 4',
-    membersCount: 5,
-    meetingDay: 'Day 15th',
-    status: 'ACTIVE',
-    leaderName: 'Sita Devi Chaudhary',
-    leaderMobile: '9801234567',
-    createdAt: '2024-01-15'
-  },
-  {
-    id: 'grp-2',
-    code: 'G-002',
-    name: 'Saraswati Mahila Samuh',
-    centerId: 'cnt-2',
-    centerName: 'Center 02 (Shree Ram Chowk)',
-    place: 'Ratauli Bazaar',
-    membersCount: 5,
-    meetingDay: 'Day 20th',
-    status: 'ACTIVE',
-    leaderName: 'Sunita Devi Yadav',
-    leaderMobile: '9812345678',
-    createdAt: '2024-02-20'
-  },
-  {
-    id: 'grp-3',
-    code: 'G-003',
-    name: 'Radha Krishna Mahila Samuh',
-    centerId: 'cnt-1',
-    centerName: 'Center 01 (Janaki Chowk)',
-    place: 'Janakpur Ward 4',
-    membersCount: 4,
-    meetingDay: 'Day 15th',
-    status: 'ACTIVE',
-    leaderName: 'Radha Kumari Sah',
-    leaderMobile: '9802233445',
-    createdAt: '2024-03-05'
-  }
+const LEGACY_DEMO_GROUP_SIGNATURES: Array<{ id: string; code: string; name: string }> = [
+  { id: 'grp-1', code: 'G-001', name: 'Laxmi Mahila Samuh' },
+  { id: 'grp-2', code: 'G-002', name: 'Saraswati Mahila Samuh' },
+  { id: 'grp-3', code: 'G-003', name: 'Radha Krishna Mahila Samuh' },
 ];
 
-const DEFAULT_MEMBERS: MFMember[] = [
-  {
-    id: 'mem-1',
-    memberId: 'M-1001',
-    name: 'Sita Devi Chaudhary',
-    citizenshipNo: '18-01-75-01234',
-    mobile: '9801234567',
-    gender: 'Female',
-    branch: 'Ratauli Central Head Office',
-    centerId: 'cnt-1',
-    centerName: 'Center 01 (Janaki Chowk)',
-    samuhId: 'grp-1',
-    samuhName: 'Laxmi Mahila Samuh',
-    role: 'Leader',
-    savingsAccountNo: 'SAV-1001',
-    address: 'Janakpur Ward 4',
-    joinedDate: '2024-01-15',
-    status: 'ACTIVE',
-    totalSavings: 24500,
-    activeLoanAmount: 60000,
-    createdAt: '2024-01-15'
-  },
-  {
-    id: 'mem-2',
-    memberId: 'M-1002',
-    name: 'Geeta Kumari Mandal',
-    citizenshipNo: '18-02-76-08912',
-    mobile: '9807654321',
-    gender: 'Female',
-    branch: 'Ratauli Central Head Office',
-    centerId: 'cnt-1',
-    centerName: 'Center 01 (Janaki Chowk)',
-    samuhId: 'grp-1',
-    samuhName: 'Laxmi Mahila Samuh',
-    role: 'Secretary',
-    savingsAccountNo: 'SAV-1002',
-    address: 'Janakpur Ward 4',
-    joinedDate: '2024-01-15',
-    status: 'ACTIVE',
-    totalSavings: 18200,
-    activeLoanAmount: 40000,
-    createdAt: '2024-01-15'
-  },
-  {
-    id: 'mem-3',
-    memberId: 'M-1003',
-    name: 'Sunita Devi Yadav',
-    citizenshipNo: '18-01-72-04567',
-    mobile: '9812345678',
-    gender: 'Female',
-    branch: 'Ratauli Central Head Office',
-    centerId: 'cnt-2',
-    centerName: 'Center 02 (Shree Ram Chowk)',
-    samuhId: 'grp-2',
-    samuhName: 'Saraswati Mahila Samuh',
-    role: 'Leader',
-    savingsAccountNo: 'SAV-1003',
-    address: 'Ratauli Bazaar',
-    joinedDate: '2024-02-20',
-    status: 'ACTIVE',
-    totalSavings: 31000,
-    activeLoanAmount: 75000,
-    createdAt: '2024-02-20'
-  },
-  {
-    id: 'mem-4',
-    memberId: 'M-1004',
-    name: 'Anita Kumari Sah',
-    citizenshipNo: '18-01-79-11223',
-    mobile: '9823456789',
-    gender: 'Female',
-    branch: 'Ratauli Central Head Office',
-    centerId: 'cnt-2',
-    centerName: 'Center 02 (Shree Ram Chowk)',
-    samuhId: 'grp-2',
-    samuhName: 'Saraswati Mahila Samuh',
-    role: 'Member',
-    savingsAccountNo: 'SAV-1004',
-    address: 'Ratauli Bazaar',
-    joinedDate: '2024-02-20',
-    status: 'ACTIVE',
-    totalSavings: 14000,
-    activeLoanAmount: 30000,
-    createdAt: '2024-02-20'
-  }
+const LEGACY_DEMO_MEMBER_SIGNATURES: Array<{ id: string; memberId: string; citizenshipNo: string }> = [
+  { id: 'mem-1', memberId: 'M-1001', citizenshipNo: '18-01-75-01234' },
+  { id: 'mem-2', memberId: 'M-1002', citizenshipNo: '18-02-76-08912' },
+  { id: 'mem-3', memberId: 'M-1003', citizenshipNo: '18-01-72-04567' },
+  { id: 'mem-4', memberId: 'M-1004', citizenshipNo: '18-01-79-11223' },
 ];
 
-const DEFAULT_SAVINGS: MFSavingsRecord[] = [
-  {
-    id: 'sav-1',
-    memberId: 'M-1001',
-    accountNo: 'SAV-1001',
-    name: 'Sita Devi Chaudhary',
-    groupName: 'Laxmi Mahila Samuh',
-    centerName: 'Center 01 (Janaki Chowk)',
-    date: '2026-10-15',
-    dateBs: '2083-06-29',
-    amount: 1500,
-    savingType: 'Compulsory',
-    status: 'ACTIVE',
-    collectedBy: 'Ramesh Sharma',
-    receiptNo: 'REC-501',
-    createdAt: '2026-10-15'
-  },
-  {
-    id: 'sav-2',
-    memberId: 'M-1002',
-    accountNo: 'SAV-1002',
-    name: 'Geeta Kumari Mandal',
-    groupName: 'Laxmi Mahila Samuh',
-    centerName: 'Center 01 (Janaki Chowk)',
-    date: '2026-10-15',
-    dateBs: '2083-06-29',
-    amount: 1500,
-    savingType: 'Compulsory',
-    status: 'ACTIVE',
-    collectedBy: 'Ramesh Sharma',
-    receiptNo: 'REC-502',
-    createdAt: '2026-10-15'
-  },
-  {
-    id: 'sav-3',
-    memberId: 'M-1003',
-    accountNo: 'SAV-1003',
-    name: 'Sunita Devi Yadav',
-    groupName: 'Saraswati Mahila Samuh',
-    centerName: 'Center 02 (Shree Ram Chowk)',
-    date: '2026-10-20',
-    dateBs: '2083-07-04',
-    amount: 2000,
-    savingType: 'Compulsory',
-    status: 'ACTIVE',
-    collectedBy: 'Sita Ram Yadav',
-    receiptNo: 'REC-503',
-    createdAt: '2026-10-20'
-  }
+const LEGACY_DEMO_SAVING_SIGNATURES: Array<{ id: string; receiptNo: string; accountNo: string }> = [
+  { id: 'sav-1', receiptNo: 'REC-501', accountNo: 'SAV-1001' },
+  { id: 'sav-2', receiptNo: 'REC-502', accountNo: 'SAV-1002' },
+  { id: 'sav-3', receiptNo: 'REC-503', accountNo: 'SAV-1003' },
 ];
 
-const DEFAULT_LOANS: MFLoanRecord[] = [
-  {
-    id: 'ln-1',
-    memberId: 'M-1001',
-    accountNo: 'LN-2001',
-    name: 'Sita Devi Chaudhary',
-    centerName: 'Center 01 (Janaki Chowk)',
-    groupName: 'Laxmi Mahila Samuh',
-    loanDate: '2026-01-15',
-    loanDateBs: '2082-10-01',
-    loanAmount: 100000,
-    remainingAmount: 60000,
-    installmentAmount: 9500,
-    totalInstallments: 12,
-    paidInstallments: 5,
-    interestRate: 14,
-    status: 'ACTIVE',
-    loanProduct: 'General Group Loan',
-    maturityDate: '2027-01-15',
-    createdAt: '2026-01-15'
-  },
-  {
-    id: 'ln-2',
-    memberId: 'M-1002',
-    accountNo: 'LN-2002',
-    name: 'Geeta Kumari Mandal',
-    centerName: 'Center 01 (Janaki Chowk)',
-    groupName: 'Laxmi Mahila Samuh',
-    loanDate: '2026-03-10',
-    loanDateBs: '2082-11-26',
-    loanAmount: 60000,
-    remainingAmount: 40000,
-    installmentAmount: 5700,
-    totalInstallments: 12,
-    paidInstallments: 4,
-    interestRate: 14,
-    status: 'ACTIVE',
-    loanProduct: 'Agriculture Micro Loan',
-    maturityDate: '2027-03-10',
-    createdAt: '2026-03-10'
-  },
-  {
-    id: 'ln-3',
-    memberId: 'M-1003',
-    accountNo: 'LN-2003',
-    name: 'Sunita Devi Yadav',
-    centerName: 'Center 02 (Shree Ram Chowk)',
-    groupName: 'Saraswati Mahila Samuh',
-    loanDate: '2025-05-20',
-    loanDateBs: '2082-02-06',
-    loanAmount: 80000,
-    remainingAmount: 0,
-    installmentAmount: 7600,
-    totalInstallments: 12,
-    paidInstallments: 12,
-    interestRate: 14,
-    status: 'CLOSED',
-    loanProduct: 'Livestock Enterprise Loan',
-    maturityDate: '2026-05-20',
-    closedDate: '2026-05-20',
-    closedDateBs: '2083-02-06',
-    createdAt: '2025-05-20'
-  }
+const LEGACY_DEMO_LOAN_SIGNATURES: Array<{ id: string; accountNo: string; memberId: string }> = [
+  { id: 'ln-1', accountNo: 'LN-2001', memberId: 'M-1001' },
+  { id: 'ln-2', accountNo: 'LN-2002', memberId: 'M-1002' },
+  { id: 'ln-3', accountNo: 'LN-2003', memberId: 'M-1003' },
 ];
+
+const isLegacyDemoCenter = (c: Partial<MFCenter> | null | undefined): boolean =>
+  Boolean(c && LEGACY_DEMO_CENTER_SIGNATURES.some(sig => c.id === sig.id && c.code === sig.code && c.name === sig.name));
+
+const isLegacyDemoGroup = (g: Partial<MFSamuhGroup> | null | undefined): boolean =>
+  Boolean(g && LEGACY_DEMO_GROUP_SIGNATURES.some(sig => g.id === sig.id && g.code === sig.code && g.name === sig.name));
+
+const isLegacyDemoMember = (m: Partial<MFMember> | null | undefined): boolean =>
+  Boolean(m && LEGACY_DEMO_MEMBER_SIGNATURES.some(sig => m.id === sig.id && m.memberId === sig.memberId && m.citizenshipNo === sig.citizenshipNo));
+
+const isLegacyDemoSaving = (s: Partial<MFSavingsRecord> | null | undefined): boolean =>
+  Boolean(s && LEGACY_DEMO_SAVING_SIGNATURES.some(sig => s.id === sig.id && s.accountNo === sig.accountNo && (!s.receiptNo || s.receiptNo === sig.receiptNo)));
+
+const isLegacyDemoLoan = (l: Partial<MFLoanRecord> | null | undefined): boolean =>
+  Boolean(l && LEGACY_DEMO_LOAN_SIGNATURES.some(sig => l.id === sig.id && l.accountNo === sig.accountNo && l.memberId === sig.memberId));
+
+const bgPurgeDemoIds = async (table: string, ids: string[]): Promise<void> => {
+  if (!supabase || ids.length === 0) return;
+  try {
+    await supabase.from(table).delete().in('id', ids);
+  } catch (err) {
+    console.warn(`Supabase legacy demo cleanup for ${table} failed:`, err);
+  }
+};
 
 interface SupabaseLoanRow {
   id: string;
@@ -1336,14 +1111,18 @@ const getClosedLoansLocalRaw = (): MFLoanRecord[] => {
     const raw = localStorage.getItem(STORAGE_KEYS.CLOSED_LOANS);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
+      if (Array.isArray(parsed)) {
+        const cleaned = parsed.filter((l: MFLoanRecord) => !isLegacyDemoLoan(l));
+        if (cleaned.length !== parsed.length) {
+          localStorage.setItem(STORAGE_KEYS.CLOSED_LOANS, JSON.stringify(cleaned));
+        }
+        return cleaned;
+      }
     }
   } catch (e) {
     console.error(e);
   }
-  const defaultClosed = DEFAULT_LOANS.filter(l => l.status === 'CLOSED');
-  localStorage.setItem(STORAGE_KEYS.CLOSED_LOANS, JSON.stringify(defaultClosed));
-  return defaultClosed;
+  return DEFAULT_LOANS.filter(l => l.status === 'CLOSED');
 };
 
 const saveClosedLoansLocalRaw = (closedLoans: MFLoanRecord[]): void => {
@@ -1373,19 +1152,27 @@ const DEFAULT_SETTINGS: MFSettings = {
     { id: 'sch-3', name: 'Livestock Enterprise Loan', rate: 13, maxLimit: 120000, maxMonths: 18 },
     { id: 'sch-4', name: 'Emergency Family Loan', rate: 10, maxLimit: 50000, maxMonths: 12 }
   ],
-  fieldOfficers: ['Ramesh Sharma', 'Sita Ram Yadav', 'Prakash Mandal', 'Binita Kumari']
+  fieldOfficers: []
 };
 
 export const microFinanceService = {
-  // Centers
+  // Centers (never auto-seeds demo rows)
   getCenters: (): MFCenter[] => {
     try {
       const data = localStorage.getItem(STORAGE_KEYS.CENTERS);
-      if (data) return JSON.parse(data);
+      if (data) {
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed)) {
+          const cleaned = parsed.filter((c: MFCenter) => !isLegacyDemoCenter(c));
+          if (cleaned.length !== parsed.length) {
+            localStorage.setItem(STORAGE_KEYS.CENTERS, JSON.stringify(cleaned));
+          }
+          return cleaned;
+        }
+      }
     } catch (e) {
       console.error(e);
     }
-    localStorage.setItem(STORAGE_KEYS.CENTERS, JSON.stringify(DEFAULT_CENTERS));
     return DEFAULT_CENTERS;
   },
 
@@ -1431,15 +1218,23 @@ export const microFinanceService = {
     return centers;
   },
 
-  // Groups
+  // Groups (never auto-seeds demo rows)
   getGroups: (): MFSamuhGroup[] => {
     try {
       const data = localStorage.getItem(STORAGE_KEYS.GROUPS);
-      if (data) return JSON.parse(data);
+      if (data) {
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed)) {
+          const cleaned = parsed.filter((g: MFSamuhGroup) => !isLegacyDemoGroup(g));
+          if (cleaned.length !== parsed.length) {
+            localStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(cleaned));
+          }
+          return cleaned;
+        }
+      }
     } catch (e) {
       console.error(e);
     }
-    localStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(DEFAULT_GROUPS));
     return DEFAULT_GROUPS;
   },
 
@@ -1485,15 +1280,23 @@ export const microFinanceService = {
     return groups;
   },
 
-  // Members
+  // Members (never auto-seeds demo rows)
   getMembers: (): MFMember[] => {
     try {
       const data = localStorage.getItem(STORAGE_KEYS.MEMBERS);
-      if (data) return JSON.parse(data);
+      if (data) {
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed)) {
+          const cleaned = parsed.filter((m: MFMember) => !isLegacyDemoMember(m));
+          if (cleaned.length !== parsed.length) {
+            localStorage.setItem(STORAGE_KEYS.MEMBERS, JSON.stringify(cleaned));
+          }
+          return cleaned;
+        }
+      }
     } catch (e) {
       console.error(e);
     }
-    localStorage.setItem(STORAGE_KEYS.MEMBERS, JSON.stringify(DEFAULT_MEMBERS));
     return DEFAULT_MEMBERS;
   },
 
@@ -1580,19 +1383,23 @@ export const microFinanceService = {
     return updated;
   },
 
-  // Savings
+  // Savings (never auto-seeds demo rows)
   getSavings: (): MFSavingsRecord[] => {
     try {
       const data = localStorage.getItem(STORAGE_KEYS.SAVINGS);
       if (data !== null) {
         const parsed = JSON.parse(data);
         if (Array.isArray(parsed)) {
-          return parsed.map((s: MFSavingsRecord, idx: number) => {
+          const filtered = parsed.filter((s: MFSavingsRecord) => !isLegacyDemoSaving(s));
+          if (filtered.length !== parsed.length) {
+            localStorage.setItem(STORAGE_KEYS.SAVINGS, JSON.stringify(filtered));
+          }
+          return filtered.map((s: MFSavingsRecord) => {
             const rawStatus = String(s.status || '').toUpperCase();
             return {
               ...s,
               status: (rawStatus === 'CLOSED' || rawStatus === 'INACTIVE' || rawStatus === 'DUE' || rawStatus === 'PENDING') ? 'CLOSED' : 'ACTIVE',
-              dateBs: s.dateBs || (s.date && /^20[5-9]\d-/.test(normalizeBsDate(s.date)) ? normalizeBsDate(s.date) : (DEFAULT_SAVINGS[idx]?.dateBs || '2083-06-29'))
+              dateBs: s.dateBs || (s.date && /^20[5-9]\d-/.test(normalizeBsDate(s.date)) ? normalizeBsDate(s.date) : '')
             };
           });
         }
@@ -1600,7 +1407,6 @@ export const microFinanceService = {
     } catch (e) {
       console.error(e);
     }
-    localStorage.setItem(STORAGE_KEYS.SAVINGS, JSON.stringify(DEFAULT_SAVINGS));
     return DEFAULT_SAVINGS;
   },
 
@@ -1614,10 +1420,13 @@ export const microFinanceService = {
     const localSavings = microFinanceService.getSavings();
     try {
       const { data, error } = await fetchAllRowsPaginated('mf_savings');
-      if (!error && Array.isArray(data) && data.length > 0) {
+      if (!error && Array.isArray(data)) {
         const mapped = data.map(mapRowToSaving);
-        safeSetLocalStorage(STORAGE_KEYS.SAVINGS, mapped);
-        return mapped;
+        const demoIds = mapped.filter(isLegacyDemoSaving).map(s => s.id);
+        const cleaned = mapped.filter(s => !isLegacyDemoSaving(s));
+        if (demoIds.length > 0) void bgPurgeDemoIds('mf_savings', demoIds);
+        safeSetLocalStorage(STORAGE_KEYS.SAVINGS, cleaned);
+        return cleaned;
       }
     } catch (e) {
       console.warn('Failed to fetch savings from Supabase, using local cache:', e);
@@ -1758,15 +1567,19 @@ export const microFinanceService = {
     return savings;
   },
 
-  // Loans (Active & Matured in main state; CLOSED archived in Supabase + CLOSED_LOANS)
+  // Loans (Active & Matured in main state; CLOSED archived in Supabase + CLOSED_LOANS; never auto-seeds demo rows)
   getLoans: (): MFLoanRecord[] => {
     try {
       const data = localStorage.getItem(STORAGE_KEYS.LOANS);
       if (data) {
         const parsed: MFLoanRecord[] = JSON.parse(data);
         if (Array.isArray(parsed)) {
+          const withoutDemo = parsed.filter(l => !isLegacyDemoLoan(l));
+          if (withoutDemo.length !== parsed.length) {
+            localStorage.setItem(STORAGE_KEYS.LOANS, JSON.stringify(withoutDemo));
+          }
           // Separate any CLOSED loans so main active table never carries closed rows
-          const closedInMain = parsed.filter(l => isLoanStatusClosed(l.status));
+          const closedInMain = withoutDemo.filter(l => isLoanStatusClosed(l.status));
           if (closedInMain.length > 0) {
             closedInMain.forEach(cl => {
               mergeClosedLoanArchive({
@@ -1776,20 +1589,17 @@ export const microFinanceService = {
                 closedDateBs: normalizeBsDate(cl.closedDateBs || cl.maturityDate || getTodayBsDate())
               });
             });
-            const activeOnly = parsed.filter(l => !isLoanStatusClosed(l.status));
+            const activeOnly = withoutDemo.filter(l => !isLoanStatusClosed(l.status));
             localStorage.setItem(STORAGE_KEYS.LOANS, JSON.stringify(activeOnly));
             return activeOnly;
           }
-          return parsed;
+          return withoutDemo;
         }
       }
     } catch (e) {
       console.error(e);
     }
-    const defaultActive = DEFAULT_LOANS.filter(l => !isLoanStatusClosed(l.status));
-    getClosedLoansLocalRaw();
-    localStorage.setItem(STORAGE_KEYS.LOANS, JSON.stringify(defaultActive));
-    return defaultActive;
+    return DEFAULT_LOANS.filter(l => !isLoanStatusClosed(l.status));
   },
 
   saveLoans: (loans: MFLoanRecord[]): void => {
@@ -1844,20 +1654,12 @@ export const microFinanceService = {
       });
 
       if (!error && Array.isArray(data)) {
-        if (data.length > 0) {
-          const mapped = data.map(r => mapRowToLoan(r as unknown as SupabaseLoanRow)).filter(l => !isLoanStatusClosed(l.status));
-          safeSetLocalStorage(STORAGE_KEYS.LOANS, mapped);
-          return mapped;
-        }
-        // Check if table is completely empty (initial seed)
-        const { count } = await supabase.from('mf_loans').select('id', { count: 'exact', head: true });
-        if (count === 0) {
-          const allSeed = [...localActive, ...getClosedLoansLocalRaw()];
-          if (allSeed.length > 0) {
-            await supabase.from('mf_loans').upsert(allSeed.map(mapLoanToRow), { onConflict: 'id' });
-          }
-        }
-        return localActive;
+        const mappedAll = data.map(r => mapRowToLoan(r as unknown as SupabaseLoanRow));
+        const demoIds = mappedAll.filter(isLegacyDemoLoan).map(l => l.id);
+        if (demoIds.length > 0) void bgPurgeDemoIds('mf_loans', demoIds);
+        const mapped = mappedAll.filter(l => !isLegacyDemoLoan(l) && !isLoanStatusClosed(l.status));
+        safeSetLocalStorage(STORAGE_KEYS.LOANS, mapped);
+        return mapped;
       }
 
       // Fallback store if mf_loans table does not exist yet
@@ -1868,7 +1670,7 @@ export const microFinanceService = {
         .maybeSingle();
 
       if (fallbackRow?.data?.loans && Array.isArray(fallbackRow.data.loans)) {
-        const remoteActive = (fallbackRow.data.loans as MFLoanRecord[]).filter(l => !isLoanStatusClosed(l.status));
+        const remoteActive = (fallbackRow.data.loans as MFLoanRecord[]).filter(l => !isLegacyDemoLoan(l) && !isLoanStatusClosed(l.status));
         safeSetLocalStorage(STORAGE_KEYS.LOANS, remoteActive);
         return remoteActive;
       }
@@ -1888,13 +1690,12 @@ export const microFinanceService = {
       });
 
       if (!error && Array.isArray(data)) {
-        const mapped = data.map(r => mapRowToLoan(r as unknown as SupabaseLoanRow));
-        const map = new Map<string, MFLoanRecord>();
-        localClosed.forEach(l => map.set(l.id, l));
-        mapped.forEach(l => map.set(l.id, l));
-        const merged = Array.from(map.values());
-        saveClosedLoansLocalRaw(merged);
-        return merged;
+        const mappedAll = data.map(r => mapRowToLoan(r as unknown as SupabaseLoanRow));
+        const demoIds = mappedAll.filter(isLegacyDemoLoan).map(l => l.id);
+        if (demoIds.length > 0) void bgPurgeDemoIds('mf_loans', demoIds);
+        const mapped = mappedAll.filter(l => !isLegacyDemoLoan(l));
+        saveClosedLoansLocalRaw(mapped);
+        return mapped;
       }
 
       const { data: fallbackRow } = await supabase
@@ -2681,45 +2482,38 @@ export const microFinanceService = {
 
       let centers = localCenters;
       if (!cRes.error && Array.isArray(cRes.data)) {
-        if (cRes.data.length > 0) {
-          centers = cRes.data.map(mapRowToCenter);
-          safeSetLocalStorage(STORAGE_KEYS.CENTERS, centers);
-        } else if (localCenters.length > 0) {
-          void bgUpsert('mf_centers', localCenters.map(mapCenterToRow));
-        }
+        const mapped = cRes.data.map(mapRowToCenter);
+        const demoIds = mapped.filter(isLegacyDemoCenter).map(c => c.id);
+        if (demoIds.length > 0) void bgPurgeDemoIds('mf_centers', demoIds);
+        centers = mapped.filter(c => !isLegacyDemoCenter(c));
+        safeSetLocalStorage(STORAGE_KEYS.CENTERS, centers);
       }
 
       let groups = localGroups;
       if (!gRes.error && Array.isArray(gRes.data)) {
-        if (gRes.data.length > 0) {
-          groups = gRes.data.map(mapRowToGroup);
-          safeSetLocalStorage(STORAGE_KEYS.GROUPS, groups);
-        } else if (localGroups.length > 0) {
-          void bgUpsert('mf_groups', localGroups.map(mapGroupToRow));
-        }
+        const mapped = gRes.data.map(mapRowToGroup);
+        const demoIds = mapped.filter(isLegacyDemoGroup).map(g => g.id);
+        if (demoIds.length > 0) void bgPurgeDemoIds('mf_groups', demoIds);
+        groups = mapped.filter(g => !isLegacyDemoGroup(g));
+        safeSetLocalStorage(STORAGE_KEYS.GROUPS, groups);
       }
 
       let members = localMembers;
       if (!mRes.error && Array.isArray(mRes.data)) {
-        if (mRes.data.length > 0) {
-          members = mRes.data.map(mapRowToMember);
-          safeSetLocalStorage(STORAGE_KEYS.MEMBERS, members);
-        } else if (localMembers.length > 0) {
-          void bgUpsert('mf_members', localMembers.map(mapMemberToRow));
-        }
+        const mapped = mRes.data.map(mapRowToMember);
+        const demoIds = mapped.filter(isLegacyDemoMember).map(m => m.id);
+        if (demoIds.length > 0) void bgPurgeDemoIds('mf_members', demoIds);
+        members = mapped.filter(m => !isLegacyDemoMember(m));
+        safeSetLocalStorage(STORAGE_KEYS.MEMBERS, members);
       }
 
       let savings = localSavings;
       if (!sRes.error && Array.isArray(sRes.data)) {
-        if (sRes.data.length > 0) {
-          savings = sRes.data.map(mapRowToSaving);
-          safeSetLocalStorage(STORAGE_KEYS.SAVINGS, savings);
-        } else {
-          const nonDefaultSavings = localSavings.filter(s => !['sav-1', 'sav-2', 'sav-3'].includes(s.id));
-          if (nonDefaultSavings.length > 0) {
-            void bgUpsert('mf_savings', nonDefaultSavings.map(mapSavingToRow));
-          }
-        }
+        const mapped = sRes.data.map(mapRowToSaving);
+        const demoIds = mapped.filter(isLegacyDemoSaving).map(s => s.id);
+        if (demoIds.length > 0) void bgPurgeDemoIds('mf_savings', demoIds);
+        savings = mapped.filter(s => !isLegacyDemoSaving(s));
+        safeSetLocalStorage(STORAGE_KEYS.SAVINGS, savings);
       }
 
       // Sync mf_collection_sheets directly from Supabase (authoritative, no auto-default seeding)

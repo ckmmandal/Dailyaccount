@@ -91,269 +91,23 @@ const DEFAULT_DESIGNATIONS: BoardDesignation[] = [
   { id: 'des_013', title: 'वरिष्ठ सल्लाहकार (Senior Advisor)', code: 'ADV', categoryId: 'all', categoryName: 'All Committees', mandate: 'संस्थागत नीति, रणनीति तथा कानुनी पक्षमा विशेष सल्लाह र सुझाव', defaultAllowance: 2500, displayOrder: 13, isCustom: false }
 ];
 
-const DEFAULT_MEMBERS: BoardMember[] = [
-  {
-    id: 'bm_001',
-    fullName: 'RAM BAHADUR MAHATO',
-    fullNameNp: 'राम बहादुर महतो',
-    memberCode: 'MEM-0001',
-    memberId: 'MEM-0001',
-    accountNumber: '01201017500123',
-    registrationDateBs: '२०८०-०४-०१',
-    categoryId: 'cat_bod',
-    categoryName: 'Board of Directors',
-    designation: 'अध्यक्ष (Chairperson)',
-    gender: 'Male',
-    maritalStatus: 'Married',
-    dobBs: '२०३८/०२/१५',
-    dobAd: '1981-05-28',
-    citizenshipNo: '१७-०१-७५-००१२३',
-    citizenshipIssuedDistrict: 'महोत्तरी',
-    citizenshipIssuedOffice: 'जिल्ला प्रशासन कार्यालय, महोत्तरी',
-    citizenshipIssuedDateBs: '२०५५/११/१०',
-    motherName: 'मङ्गली देवी महतो',
-    fatherName: 'राम नारायण महतो',
-    grandfatherName: 'सुखदेव महतो',
-    spouseName: 'सुनिता देवी महतो',
-    familyType: 'संयुक्त र एकै भान्सा',
-    occupation: 'खेतीपाती',
-    spouseOccupation: 'खेतीपाती',
-    earningMemberRelation: 'छोरा',
-    earningMemberOccupation: 'शिक्षक (पिपरा मा.वि.)',
-    isHighProfile: 'नरहेको',
-    mobile: '9854023456',
-    email: 'ram.mahato@ratauli.org.np',
-    panNo: '109823451',
-    permanentProvince: 'मधेश प्रदेश (Madhesh Province)',
-    permanentDistrict: 'महोत्तरी (Mahottari)',
-    permanentMunicipality: 'पिपरा गाउँपालिका',
-    permanentWard: '०६',
-    permanentTole: 'रतौली',
-    permanentHouseNo: '१२',
-    temporaryProvince: 'मधेश प्रदेश (Madhesh Province)',
-    temporaryDistrict: 'महोत्तरी (Mahottari)',
-    temporaryMunicipality: 'पिपरा गाउँपालिका',
-    temporaryWard: '०६',
-    temporaryTole: 'रतौली',
-    isSameAddress: true,
-    workingAreaResidency: 'स्थायी',
-    voterIdNo: 'VTR-9821034',
-    votingCenter: 'पिपरा मा.वि. मतदान केन्द्र',
-    stayDurationInArea: '१२ महिना (स्थायी)',
-    cooperativePurpose: 'नियमित बचत, कर्जा सुविधा तथा ग्रामीण आर्थिक समृद्धि',
-    isOtherCoopMember: 'नभएको',
-    isFamilyOtherCoopMember: 'नभएको',
-    annualIncomeRange: 'रु. ४ लाखभन्दा बढी १० लाखसम्म',
-    annualIncomeSources: {
-      agriculture: '४,००,०००',
-      business: '१,५०,०००',
-      domesticJob: '२,००,०००',
-      foreignJob: ''
-    },
-    shareAmount: 50000,
-    savingsAmount: 25000,
-    estimatedLoan: '५,००,००० (कृषि प्रयोजन)',
-    estimatedTransactionsCount: '३६ पटक',
-    estimatedAnnualDeposit: '२,५०,०००',
-    selfDeclarationConfirmed: true,
-    bankName: 'Nabil Bank Ltd.',
-    bankBranch: 'Janakpur',
-    bankAccountNo: '01201017500123',
-    bankAccountType: 'Savings',
-    documents: [],
-    tenure: {
-      termLabel: '2080 - 2084 (4-Year Term)',
-      startDateBs: '2080-04-01',
-      endDateBs: '2084-03-30',
-      status: 'Active'
-    },
-    allowanceConfig: {
-      meetingAllowance: 5000,
-      communicationAllowance: 2500,
-      travelAllowance: 2500,
-      refreshmentAllowance: 1500,
-      otherAllowance: 0,
-      customTdsRate: 15,
-      isEligibleForAllowance: true
-    },
-    createdAt: Date.now(),
-    updatedAt: Date.now()
-  },
-  {
-    id: 'bm_002',
-    fullName: 'SHANTI DEVI YADAV',
-    fullNameNp: 'शान्ति देवी यादव',
-    memberCode: 'MEM-0002',
-    memberId: 'MEM-0002',
-    accountNumber: '01201017500456',
-    registrationDateBs: '२०८०-०४-०१',
-    categoryId: 'cat_bod',
-    categoryName: 'Board of Directors',
-    designation: 'उपाध्यक्ष (Vice-Chairperson)',
-    gender: 'Female',
-    maritalStatus: 'Married',
-    dobBs: '२०४२/०७/२०',
-    dobAd: '1985-11-05',
-    citizenshipNo: '१७-०१-७५-००४५६',
-    citizenshipIssuedDistrict: 'महोत्तरी',
-    citizenshipIssuedOffice: 'जिल्ला प्रशासन कार्यालय, महोत्तरी',
-    citizenshipIssuedDateBs: '२०५९/०३/१२',
-    motherName: 'कमला देवी यादव',
-    fatherName: 'विन्देश्वर यादव',
-    grandfatherName: 'राजेन्द्र यादव',
-    spouseName: 'प्रदीप यादव',
-    familyType: 'संयुक्त र एकै भान्सा',
-    occupation: 'व्यवसाय (खुलाउने)',
-    spouseOccupation: 'खेतीपाती',
-    earningMemberRelation: 'पति',
-    earningMemberOccupation: 'कृषि तथा व्यापार',
-    isHighProfile: 'नरहेको',
-    mobile: '9844034567',
-    email: 'shanti.yadav@ratauli.org.np',
-    panNo: '109823452',
-    permanentProvince: 'मधेश प्रदेश (Madhesh Province)',
-    permanentDistrict: 'महोत्तरी (Mahottari)',
-    permanentMunicipality: 'पिपरा गाउँपालिका',
-    permanentWard: '०३',
-    permanentTole: 'रतौली',
-    permanentHouseNo: '२४',
-    temporaryProvince: 'मधेश प्रदेश (Madhesh Province)',
-    temporaryDistrict: 'महोत्तरी (Mahottari)',
-    temporaryMunicipality: 'पिपरा गाउँपालिका',
-    temporaryWard: '०३',
-    temporaryTole: 'रतौली',
-    isSameAddress: true,
-    workingAreaResidency: 'स्थायी',
-    voterIdNo: 'VTR-9821035',
-    votingCenter: 'पिपरा मा.वि. मतदान केन्द्र',
-    stayDurationInArea: '१२ महिना (स्थायी)',
-    cooperativePurpose: 'नियमित बचत, कर्जा सुविधा तथा महिला सशक्तिकरण',
-    isOtherCoopMember: 'नभएको',
-    isFamilyOtherCoopMember: 'नभएको',
-    annualIncomeRange: 'रु. ४ लाखभन्दा बढी १० लाखसम्म',
-    annualIncomeSources: {
-      agriculture: '२,५०,०००',
-      business: '३,००,०००',
-      domesticJob: '',
-      foreignJob: ''
-    },
-    shareAmount: 40000,
-    savingsAmount: 20000,
-    estimatedLoan: '३,००,०००',
-    estimatedTransactionsCount: '२४ पटक',
-    estimatedAnnualDeposit: '२,००,०००',
-    selfDeclarationConfirmed: true,
-    bankName: 'Nabil Bank Ltd.',
-    bankBranch: 'Janakpur',
-    bankAccountNo: '01201017500456',
-    bankAccountType: 'Savings',
-    documents: [],
-    tenure: {
-      termLabel: '2080 - 2084 (4-Year Term)',
-      startDateBs: '2080-04-01',
-      endDateBs: '2084-03-30',
-      status: 'Active'
-    },
-    allowanceConfig: {
-      meetingAllowance: 4500,
-      communicationAllowance: 2000,
-      travelAllowance: 2000,
-      refreshmentAllowance: 1000,
-      otherAllowance: 0,
-      customTdsRate: 15,
-      isEligibleForAllowance: true
-    },
-    createdAt: Date.now(),
-    updatedAt: Date.now()
-  },
-  {
-    id: 'bm_003',
-    fullName: 'BIKASH KUMAR MANDAL',
-    fullNameNp: 'विकास कुमार मण्डल',
-    memberCode: 'MEM-0003',
-    memberId: 'MEM-0003',
-    accountNumber: '01201017500789',
-    registrationDateBs: '२०८०-०४-०१',
-    categoryId: 'cat_bod',
-    categoryName: 'Board of Directors',
-    designation: 'सचिव (Secretary)',
-    gender: 'Male',
-    maritalStatus: 'Married',
-    dobBs: '२०४६/०३/१०',
-    dobAd: '1989-06-24',
-    citizenshipNo: '१७-०१-७५-००७८९',
-    citizenshipIssuedDistrict: 'महोत्तरी',
-    citizenshipIssuedOffice: 'जिल्ला प्रशासन कार्यालय, महोत्तरी',
-    citizenshipIssuedDateBs: '२०६३/०५/१४',
-    motherName: 'पार्वती देवी मण्डल',
-    fatherName: 'चन्देश्वर मण्डल',
-    grandfatherName: 'राम सागर मण्डल',
-    spouseName: 'अनिता मण्डल',
-    familyType: 'संयुक्त र एकै भान्सा',
-    occupation: 'नोकरी (खुलाउने)',
-    spouseOccupation: 'खेतीपाती',
-    earningMemberRelation: 'आफै',
-    earningMemberOccupation: 'सामाजिक विकास अधिकृत',
-    isHighProfile: 'नरहेको',
-    mobile: '9864045678',
-    email: 'bikash.mandal@ratauli.org.np',
-    panNo: '109823453',
-    permanentProvince: 'मधेश प्रदेश (Madhesh Province)',
-    permanentDistrict: 'महोत्तरी (Mahottari)',
-    permanentMunicipality: 'पिपरा गाउँपालिका',
-    permanentWard: '०६',
-    permanentTole: 'रतौली',
-    permanentHouseNo: '३५',
-    temporaryProvince: 'मधेश प्रदेश (Madhesh Province)',
-    temporaryDistrict: 'महोत्तरी (Mahottari)',
-    temporaryMunicipality: 'पिपरा गाउँपालिका',
-    temporaryWard: '०६',
-    temporaryTole: 'रतौली',
-    isSameAddress: true,
-    workingAreaResidency: 'स्थायी',
-    voterIdNo: 'VTR-9821036',
-    votingCenter: 'पिपरा मा.वि. मतदान केन्द्र',
-    stayDurationInArea: '१२ महिना (स्थायी)',
-    cooperativePurpose: 'सहकारी सुशासन, सामाजिक सशक्तिकरण तथा बचत वृद्धि',
-    isOtherCoopMember: 'नभएको',
-    isFamilyOtherCoopMember: 'नभएको',
-    annualIncomeRange: 'रु. ४ लाखभन्दा बढी १० लाखसम्म',
-    annualIncomeSources: {
-      agriculture: '२,००,०००',
-      business: '',
-      domesticJob: '३,६०,०००',
-      foreignJob: ''
-    },
-    shareAmount: 40000,
-    savingsAmount: 20000,
-    estimatedLoan: '२,५०,०००',
-    estimatedTransactionsCount: '३० पटक',
-    estimatedAnnualDeposit: '२,००,०००',
-    selfDeclarationConfirmed: true,
-    bankName: 'Nabil Bank Ltd.',
-    bankBranch: 'Janakpur',
-    bankAccountNo: '01201017500789',
-    bankAccountType: 'Savings',
-    documents: [],
-    tenure: {
-      termLabel: '2080 - 2084 (4-Year Term)',
-      startDateBs: '2080-04-01',
-      endDateBs: '2084-03-30',
-      status: 'Active'
-    },
-    allowanceConfig: {
-      meetingAllowance: 4500,
-      communicationAllowance: 2000,
-      travelAllowance: 2000,
-      refreshmentAllowance: 1000,
-      otherAllowance: 0,
-      customTdsRate: 15,
-      isEligibleForAllowance: true
-    },
-    createdAt: Date.now(),
-    updatedAt: Date.now()
-  }
+// Legacy demo board members removed — rely strictly on real user/Supabase records.
+const LEGACY_DEMO_BOARD_MEMBERS: Array<{ id: string; fullName: string; memberCode: string }> = [
+  { id: 'bm_001', fullName: 'RAM BAHADUR MAHATO', memberCode: 'MEM-0001' },
+  { id: 'bm_002', fullName: 'SHANTI DEVI YADAV', memberCode: 'MEM-0002' },
+  { id: 'bm_003', fullName: 'BIKASH KUMAR MANDAL', memberCode: 'MEM-0003' },
 ];
+
+const isLegacyDemoBoardMember = (m: Partial<BoardMember> | null | undefined): boolean =>
+  Boolean(
+    m &&
+    LEGACY_DEMO_BOARD_MEMBERS.some(
+      sig =>
+        m.id === sig.id &&
+        (m.fullName || '').trim().toUpperCase() === sig.fullName &&
+        (m.memberCode || m.memberId || '').trim().toUpperCase() === sig.memberCode
+    )
+  );
 
 export const BoardManagement: React.FC<Props> = ({ currentBranch, settings }) => {
   const isDayEnded = useDayEndLock(currentBranch?.id);
@@ -446,10 +200,12 @@ export const BoardManagement: React.FC<Props> = ({ currentBranch, settings }) =>
         }
       }
 
-      const finalMems = (mems && mems.length > 0) ? mems : DEFAULT_MEMBERS;
-      if (!mems || mems.length === 0) {
-        for (const m of DEFAULT_MEMBERS) {
-          storageService.saveBoardMember(m).catch(() => {});
+      const rawMems = Array.isArray(mems) ? mems : [];
+      const demoMems = rawMems.filter(isLegacyDemoBoardMember);
+      const finalMems = rawMems.filter(m => !isLegacyDemoBoardMember(m));
+      if (demoMems.length > 0) {
+        for (const dm of demoMems) {
+          storageService.deleteBoardMember(dm.id).catch(() => {});
         }
       }
 

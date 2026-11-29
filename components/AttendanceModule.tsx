@@ -700,124 +700,7 @@ const formatDecimalCount = (val: number | undefined | null): string => {
   return Number(val.toFixed(1)).toString();
 };
 
-// Default reference staff matching official biometric matrix export
-const DEFAULT_ATTENDANCE_STAFF: Employee[] = [
-  { id: '1', fullName: 'CHANDRA SHEKHAR MANDAL', employeeCode: 'EMP-001', department: 'CREDIT', designation: 'SENIOR OFFICER', branchId: 'main' },
-  { id: '2', fullName: 'AMIT KUMAR THAKUR', employeeCode: 'EMP-002', department: 'GENERAL', designation: 'MANAGER', branchId: 'main' },
-  { id: '3', fullName: 'ROSHAN KUMAR MANDAL', employeeCode: 'EMP-003', department: 'MICRO FINANCE', designation: 'SR.ASSISTANT', branchId: 'main' },
-  { id: '4', fullName: 'AMBUJ KUMAR JHA', employeeCode: 'EMP-004', department: 'ACCOUNT', designation: 'ACCOUNTANT', branchId: 'main' },
-  { id: 'c6e60006-6666-4000-8000-000000000006', fullName: 'SUMIT KUMAR THAKUR', fullNameNepali: 'सुमित कुमार ठाकुर', employeeCode: '6', department: 'FIELD', designation: 'JR ASSISTANT', branchId: 'main' },
-  { id: '6', fullName: 'CHANDANI KUMARI', employeeCode: 'EMP-006', department: 'TELLER', designation: 'TELLER', branchId: 'main' },
-  { id: '7', fullName: 'KRISHNA KUMAR SAPHI', employeeCode: 'EMP-007', department: 'IT', designation: 'OFFICER', branchId: 'main' },
-  { id: '8', fullName: 'KAMNI DEVI KARN', employeeCode: 'EMP-008', department: 'SUPPORT', designation: 'OFFICE ASSISTANT', branchId: 'main' },
-];
-
-// Helper to generate biometric monthly records exactly matching the user's reference image
-const generateBiometricDemoRecords = (year: number, month: number, staffList: Employee[]): AttendanceRecord[] => {
-  const records: AttendanceRecord[] = [];
-  const daysInMonth = getDaysInBsMonth(year, month);
-
-  // Exact sample punch timing patterns from the reference biometric spreadsheet
-  const sampleTimesByDay: Record<number, { in: string; out: string }> = {
-    1: { in: '09:00', out: '16:14' },
-    4: { in: '09:37', out: '18:56' },
-    5: { in: '09:17', out: '17:31' },
-    6: { in: '09:07', out: '17:33' },
-    7: { in: '09:11', out: '18:10' },
-    8: { in: '09:12', out: '16:47' },
-    11: { in: '09:12', out: '17:51' },
-    12: { in: '09:07', out: '17:24' },
-    13: { in: '09:15', out: '17:40' },
-    14: { in: '09:20', out: '17:30' },
-    15: { in: '09:05', out: '16:50' },
-    18: { in: '09:10', out: '17:45' },
-    19: { in: '09:18', out: '17:35' },
-    20: { in: '09:14', out: '17:20' },
-    21: { in: '09:08', out: '17:38' },
-    22: { in: '09:22', out: '16:55' },
-    25: { in: '09:16', out: '17:42' },
-    26: { in: '09:11', out: '17:28' },
-    27: { in: '09:09', out: '17:33' },
-    28: { in: '09:13', out: '17:40' },
-    29: { in: '09:06', out: '16:48' }
-  };
-
-  staffList.forEach((emp, empIdx) => {
-    for (let d = 1; d <= daysInMonth; d++) {
-      const dInfo = getBsDayInfo(year, month, d);
-      const dateBs = dInfo.dateStr;
-
-      if (dInfo.isWeekend) {
-        // In the reference image, Saturdays and Sundays are Weekend
-        continue;
-      }
-
-      // Holiday matching user's actual excel sheet on 2083-05-12 (Fri): Holiday(श्रीकृष्ण जन्माष्टमी)
-      if (month === 5 && d === 12) {
-        records.push({
-          id: `demo_${emp.id}_${d}`,
-          employeeId: emp.id,
-          employeeCode: emp.employeeCode,
-          employeeName: emp.fullName,
-          date: dateBs,
-          dateBs,
-          status: 'Holiday',
-          remarks: 'श्रीकृष्ण जन्माष्टमी',
-          branchId: emp.branchId || 'main',
-          source: 'excel_upload',
-          createdAt: Date.now()
-        });
-        continue;
-      }
-
-      // Check for specific absent days matching the user reference
-      const isAbsent = 
-        (empIdx === 1 && (d === 13 || d === 20)) || // Amit Kumar Thakur: 2 absent days
-        ((empIdx === 4 || emp.fullName.toUpperCase().includes('SUMIT')) && (d === 6 || d === 13 || d === 20 || d === 27)) || // Sumit Kumar Thakur: 4 absent days (absent on 2083-04-06 Wed)
-        (empIdx === 7 && (d === 14 || d === 21)); // Kamani Devi Karn: 2 absent days
-
-      if (isAbsent) {
-        records.push({
-          id: `demo_${emp.id}_${d}`,
-          employeeId: emp.id,
-          employeeCode: emp.employeeCode,
-          employeeName: emp.fullName,
-          date: dateBs,
-          dateBs,
-          status: 'Absent',
-          branchId: emp.branchId || 'main',
-          source: 'excel_upload',
-          createdAt: Date.now()
-        });
-      } else {
-        const defaultPair = sampleTimesByDay[d] || { 
-          in: `09:${String(10 + ((empIdx * 3 + d * 7) % 25)).padStart(2, '0')}`, 
-          out: `17:${String(20 + ((empIdx * 5 + d * 3) % 35)).padStart(2, '0')}` 
-        };
-        const inTime = defaultPair.in;
-        const outTime = defaultPair.out;
-
-        records.push({
-          id: `demo_${emp.id}_${d}`,
-          employeeId: emp.id,
-          employeeCode: emp.employeeCode,
-          employeeName: emp.fullName,
-          date: dateBs,
-          dateBs,
-          inTime,
-          outTime,
-          workHours: calculateWorkHours(inTime, outTime),
-          status: 'Late', // Check-ins after 09:00 AM count as Late in standard bank shifts
-          branchId: emp.branchId || 'main',
-          source: 'excel_upload',
-          createdAt: Date.now()
-        });
-      }
-    }
-  });
-
-  return records;
-};
+// Legacy biometric demo generator removed — attendance relies strictly on real uploaded/manual records.
 
 export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   employees,
@@ -944,18 +827,18 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   // Print Preview state
   const [isPrintPreviewOpen, setIsPrintPreviewOpen] = useState<boolean>(false);
 
-  // Load records from storage; if empty and not previously initialized, seed initial records
+  // Load records from storage (never auto-seeds demo records; auto-purges legacy demo_* rows)
   const loadAttendance = async () => {
     try {
       setIsLoading(true);
       let records = await storageService.getAttendanceRecords();
-      const hasInitialized = localStorage.getItem('saccos_attendance_initialized') === 'true';
-      if (records.length === 0 && !hasInitialized) {
-        const staff = employees.length > 0 ? employees : DEFAULT_ATTENDANCE_STAFF;
-        const demo = generateBiometricDemoRecords(2083, 4, staff);
-        await storageService.saveAttendanceRecords(demo);
-        records = demo;
-        localStorage.setItem('saccos_attendance_initialized', 'true');
+      const legacyDemoRecords = records.filter(r => typeof r.id === 'string' && r.id.startsWith('demo_'));
+      if (legacyDemoRecords.length > 0) {
+        const demoIds = new Set(legacyDemoRecords.map(r => r.id));
+        records = records.filter(r => !demoIds.has(r.id));
+        for (const dr of legacyDemoRecords) {
+          storageService.deleteAttendanceRecord(dr.id).catch(() => {});
+        }
       }
 
       // Auto-purge any corrupted/bogus holiday entity records from storage and Supabase
@@ -1061,7 +944,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   }, [branches]);
 
   const baseEmployees = useMemo(() => {
-    return employees.length > 0 ? employees : DEFAULT_ATTENDANCE_STAFF;
+    return employees.length > 0 ? employees : [];
   }, [employees]);
 
   // System employees: ONLY real registered staff from system (strictly no holiday or invalid entities)
@@ -3021,21 +2904,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
     }, 400);
   };
 
-  // Seed or reload reference sample data matching biometric export
-  const handleLoadDemoData = async () => {
-    if (isDayEnded) return;
-    try {
-      setIsLoading(true);
-      const staff = effectiveEmployees;
-      const demo = generateBiometricDemoRecords(selectedYear, selectedMonth, staff);
-      await storageService.saveAttendanceRecords(demo);
-      setAttendanceList(demo);
-    } catch (e) {
-      console.error('Failed to load demo attendance:', e);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+
 
   // -------------------------------------------------------------
   // REPORT CALCULATIONS & FILTERING
@@ -3737,15 +3606,6 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
 
                 {/* Right Action buttons: Upload, Manual Punch, Export & Print */}
                 <div className="flex items-center space-x-2 flex-wrap gap-2 w-full justify-end">
-                  <button
-                    onClick={handleLoadDemoData}
-                    disabled={isDayEnded}
-                    className="bg-amber-600 hover:bg-amber-700 text-white px-3.5 py-2 rounded-xl font-black uppercase text-[10px] tracking-wider shadow-sm transition-all flex items-center space-x-1.5 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
-                    title={isDayEnded ? getDayEndedBlockMessage() : "Load Shrawan 2083 biometric attendance sheet matching reference image"}
-                  >
-                    <Sparkles size={13} />
-                    <span>Load Reference Data</span>
-                  </button>
 
                   <button
                     onClick={() => setActiveTab('upload')}

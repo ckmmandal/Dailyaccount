@@ -1264,7 +1264,23 @@ export const LoanInsuranceManagement: React.FC = () => {
 
     let polNum = policyForm.policyNo || policyForm.policyNumber;
     if (!polNum && policyForm.memberId) {
-      polNum = `POL-2026-${policyForm.memberId}`;
+      const basePolNum = `POL-2026-${policyForm.memberId}`;
+      if (!editingPolicy) {
+        const existingPolNos = new Set(
+          records.map(r => (r.policyNo || r.policyNumber || '').trim().toLowerCase())
+        );
+        if (!existingPolNos.has(basePolNum.toLowerCase())) {
+          polNum = basePolNum;
+        } else {
+          let suffix = 2;
+          while (existingPolNos.has(`${basePolNum}-${suffix}`.toLowerCase())) {
+            suffix += 1;
+          }
+          polNum = `${basePolNum}-${suffix}`;
+        }
+      } else {
+        polNum = basePolNum;
+      }
     } else if (!polNum) {
       polNum = `POL-2026-${Math.floor(100000 + Math.random() * 900000)}`;
     }
@@ -5347,7 +5363,81 @@ export const LoanInsuranceManagement: React.FC = () => {
           return false;
         });
 
+        // Group member records into distinct Policy Chains so renewals supersede earlier terms
+        // of the same policy while separate active policies for the same member sum together.
+        const basePolByNo = new Map<string, string>();
+        memberCombinedPolicies.forEach(pol => {
+          const isChild =
+            pol.recordKind === 'renewal' ||
+            pol.recordKind === 'closed' ||
+            pol.status === 'renewed' ||
+            pol.status === 'Renewed';
+          const pKey = normKey(pol.policyNo);
+          if (!isChild && pKey && !basePolByNo.has(pKey)) {
+            basePolByNo.set(pKey, pol.id);
+          }
+        });
+
+        const resolveChainKey = (pol: LoanInsuranceRecord): string => {
+          if (pol.parentPolicyId) return pol.parentPolicyId;
+          const isChild =
+            pol.recordKind === 'renewal' ||
+            pol.recordKind === 'closed' ||
+            pol.status === 'renewed' ||
+            pol.status === 'Renewed';
+          const pKey = normKey(pol.policyNo);
+          if (isChild && pKey && basePolByNo.has(pKey)) {
+            return basePolByNo.get(pKey)!;
+          }
+          return pol.id;
+        };
+
+        // Detect chains that have an active Closed record in `records`
+        const closedChainKeys = new Set<string>();
+        records.forEach(r => {
+          if (r.hiddenReportTabs?.includes('closed')) return;
+          const st = (r.status || '').toLowerCase();
+          if (r.recordKind === 'closed' || st === 'closed' || st === 'deactivated' || st === 'rejected') {
+            if (r.parentPolicyId) closedChainKeys.add(r.parentPolicyId);
+            closedChainKeys.add(r.id);
+          }
+        });
+
+        // Map each chainKey -> latest record (Renewal overrides First Policy; newer Renewal overrides older Renewal)
+        const policyChains = new Map<string, LoanInsuranceRecord[]>();
+        memberCombinedPolicies.forEach(pol => {
+          const cKey = resolveChainKey(pol);
+          const list = policyChains.get(cKey) || [];
+          list.push(pol);
+          policyChains.set(cKey, list);
+        });
+
+        const isRenewalLikeRecord = (pol: LoanInsuranceRecord) =>
+          pol.recordKind === 'renewal' ||
+          pol.status === 'renewed' ||
+          pol.status === 'Renewed' ||
+          (Array.isArray(pol.policyHistory) && pol.policyHistory.length > 0);
+
+        const latestRecordIdByChain = new Map<string, string>();
+        const chainLatestRecord = new Map<string, LoanInsuranceRecord>();
+        policyChains.forEach((chainList, cKey) => {
+          const sorted = [...chainList].sort((a, b) => {
+            const rankA = a.recordKind === 'closed' ? 2 : isRenewalLikeRecord(a) ? 1 : 0;
+            const rankB = b.recordKind === 'closed' ? 2 : isRenewalLikeRecord(b) ? 1 : 0;
+            if (rankA !== rankB) return rankA - rankB;
+            const dA = a.policyExpiryDate || a.policyStartDate || '';
+            const dB = b.policyExpiryDate || b.policyStartDate || '';
+            if (dA && dB && dA !== dB) return dA.localeCompare(dB);
+            return (a.createdAt || 0) - (b.createdAt || 0);
+          });
+          const latest = sorted[sorted.length - 1];
+          latestRecordIdByChain.set(cKey, latest.id);
+          chainLatestRecord.set(cKey, latest);
+        });
+
         const rawPolicyRows = memberCombinedPolicies.flatMap(pol => {
+          const cKey = resolveChainKey(pol);
+          const isSupersededCurrent = latestRecordIdByChain.get(cKey) !== pol.id;
           const historyItems = Array.isArray(pol.policyHistory)
             ? [...pol.policyHistory].sort((a, b) => (a.recordedAt || 0) - (b.recordedAt || 0))
             : [];
@@ -5372,18 +5462,18 @@ export const LoanInsuranceManagement: React.FC = () => {
             sumAssured: entry.sumAssured || entry.loanAmount || 0,
             premiumAmount: entry.premiumAmount || 0,
             isPaid: entry.premiumPaymentStatus === 'Paid',
-            status: entry.status || (entry.stage === 'First Policy' ? 'First Policy' : 'Renewed'),
+            status: 'Superseded',
             isHistory: true,
+            isSuperseded: true,
             isCurrent: false,
             sourcePolicy: pol
           }));
 
-          const isRenewedCurrent =
-            pol.recordKind === 'renewal' ||
-            historyItems.length > 0 ||
-            pol.status === 'renewed' ||
-            pol.status === 'Renewed';
-          const isClosedCurrent = pol.recordKind === 'closed';
+          const isRenewedCurrent = isRenewalLikeRecord(pol);
+          const isClosedCurrent =
+            pol.recordKind === 'closed' ||
+            (pol.status || '').toLowerCase() === 'closed' ||
+            (pol.status || '').toLowerCase() === 'deactivated';
 
           const currentRow = {
             key: pol.id,
@@ -5401,13 +5491,17 @@ export const LoanInsuranceManagement: React.FC = () => {
             sumAssured: pol.sumAssured || pol.loanAmount || 0,
             premiumAmount: pol.premiumAmount || pol.premium || 0,
             isPaid: pol.premiumPaymentStatus === 'Paid',
-            status:
-              pol.status === 'renewed'
-                ? 'Renewed'
-                : pol.status === 'start_policy'
-                  ? 'First Policy'
-                  : (pol.status || 'Active'),
+            status: isSupersededCurrent
+              ? 'Superseded'
+              : isClosedCurrent
+                ? 'Closed'
+                : pol.status === 'renewed'
+                  ? 'Renewed'
+                  : pol.status === 'start_policy'
+                    ? 'First Policy'
+                    : (pol.status || 'Active'),
             isHistory: false,
+            isSuperseded: isSupersededCurrent,
             isCurrent: pol.id === viewingPolicy.id,
             sourcePolicy: pol
           };
@@ -5428,18 +5522,36 @@ export const LoanInsuranceManagement: React.FC = () => {
           return a.sortCreatedAt - b.sortCreatedAt;
         });
 
-        const combinedTotalSumAssured = memberPolicyRows.reduce(
-          (sum, row) => sum + row.sumAssured,
-          0
-        );
+        // Total Sum Assured & Active Policies count ONLY the latest balance of each distinct non-closed policy chain
+        const todayMidnight = new Date();
+        todayMidnight.setHours(0, 0, 0, 0);
+        let combinedTotalSumAssured = 0;
+        let combinedActiveCount = 0;
+        chainLatestRecord.forEach((latestPol, cKey) => {
+          const st = (latestPol.status || 'Active').toLowerCase();
+          const isChainClosed =
+            closedChainKeys.has(cKey) ||
+            closedChainKeys.has(latestPol.id) ||
+            latestPol.recordKind === 'closed' ||
+            st === 'closed' ||
+            st === 'deactivated' ||
+            st === 'rejected';
+          if (isChainClosed) return;
+
+          combinedTotalSumAssured += latestPol.sumAssured || latestPol.loanAmount || 0;
+
+          const expDate = latestPol.policyExpiryDate ? new Date(latestPol.policyExpiryDate) : null;
+          const isExpiredByDate =
+            expDate !== null && !Number.isNaN(expDate.getTime()) && expDate < todayMidnight;
+          if ((st === 'active' || st === 'renewed' || st === 'start_policy') && !isExpiredByDate) {
+            combinedActiveCount += 1;
+          }
+        });
+        const combinedTotalPoliciesCount = policyChains.size;
         const combinedTotalPremium = memberPolicyRows.reduce(
           (sum, row) => sum + row.premiumAmount,
           0
         );
-        const combinedActiveCount = memberCombinedPolicies.filter(r => {
-          const st = (r.status || 'Active').toLowerCase();
-          return st === 'active' || st === 'renewed' || st === 'start_policy';
-        }).length;
 
         const policyRelatedClaims = claims.filter(c => {
           if (c.policyId === viewingPolicy.id) return true;
@@ -6421,7 +6533,7 @@ export const LoanInsuranceManagement: React.FC = () => {
                             Total Policies
                           </div>
                           <div className="mt-0.5 text-lg font-bold font-mono tabular-nums text-slate-900">
-                            {memberPolicyRows.length}
+                            {combinedTotalPoliciesCount}
                           </div>
                         </div>
                         <div className="px-5 py-3 bg-emerald-50/45">
@@ -6494,7 +6606,11 @@ export const LoanInsuranceManagement: React.FC = () => {
                                   <td className="px-4 py-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
                                     {row.startBs} → {row.expiryBs}
                                   </td>
-                                  <td className="px-4 py-3 font-mono tabular-nums font-semibold text-[#015e52] text-right whitespace-nowrap">
+                                  <td
+                                    className={`px-4 py-3 font-mono tabular-nums font-semibold text-right whitespace-nowrap ${
+                                      row.isSuperseded ? 'text-slate-400 line-through' : 'text-[#015e52]'
+                                    }`}
+                                  >
                                     NPR {row.sumAssured.toLocaleString()}
                                   </td>
                                   <td className="px-4 py-3 font-mono tabular-nums font-medium text-indigo-900 text-right whitespace-nowrap">
@@ -6503,7 +6619,15 @@ export const LoanInsuranceManagement: React.FC = () => {
                                   <td className={`px-4 py-3 font-semibold whitespace-nowrap ${row.isPaid ? 'text-emerald-700' : 'text-amber-700'}`}>
                                     {row.isPaid ? 'Paid' : 'Unpaid'}
                                   </td>
-                                  <td className={`px-4 py-3 font-semibold whitespace-nowrap ${row.isHistory ? 'text-slate-600' : 'text-emerald-700'}`}>
+                                  <td
+                                    className={`px-4 py-3 font-semibold whitespace-nowrap ${
+                                      row.isSuperseded || row.isHistory
+                                        ? 'text-slate-400'
+                                        : row.stage === 'Closed'
+                                          ? 'text-rose-600'
+                                          : 'text-emerald-700'
+                                    }`}
+                                  >
                                     {row.status}
                                   </td>
                                   <td className="px-5 py-3 text-right whitespace-nowrap">
