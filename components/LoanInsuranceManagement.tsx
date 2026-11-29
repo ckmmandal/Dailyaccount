@@ -1284,6 +1284,7 @@ export const LoanInsuranceManagement: React.FC = () => {
       branchId: resolveAllowedBranchForSave(policyForm.branchId)
     };
 
+    const wasEditing = Boolean(editingPolicy);
     if (editingPolicy) {
       loanInsuranceService.updateRecord(editingPolicy.id, payload);
     } else {
@@ -1306,8 +1307,9 @@ export const LoanInsuranceManagement: React.FC = () => {
     setEditingPolicy(null);
     setPolicyForm(getInitialPolicyForm());
 
-    // Switch view to Report -> All Policies immediately when permitted
-    if (canViewInsReport) {
+    // Stay on current report sub-tab (e.g. Expired) when editing or already inside Reports;
+    // only jump to Report -> All Policies after adding a new policy from Upload/outside Reports.
+    if (!wasEditing && activeMenu !== 'report' && canViewInsReport) {
       setReportFilter('all');
       setActiveMenu('report');
     }
@@ -1433,16 +1435,58 @@ export const LoanInsuranceManagement: React.FC = () => {
     }
     setRenewingPolicy(record);
 
-    const existStartAd = record.policyStartDate || record.start_date || '2024-05-10';
-    const existStartBs = record.policyStartDateBs || convertAdToBs(existStartAd) || '2081-01-28';
-    const existMatAd = record.policyExpiryDate || record.maturity_date || '2025-05-10';
-    const existMatBs = record.policyExpiryDateBs || convertAdToBs(existMatAd) || '2082-01-27';
-
-    // Base renewal date: use 2026-11-09 or today or existing maturity
     const pad = (n: number) => String(n).padStart(2, '0');
-    let renewAd = '2026-11-09';
-    if (existMatAd && existMatAd > new Date().toISOString().split('T')[0]) {
-      renewAd = existMatAd;
+    const totalLoanYears = record.loanDurationYears ?? (record.termMonths ? Math.round(record.termMonths / 12) : 5);
+
+    // Look up linked parent/base record if this record is missing saved Premium loan dates
+    const linkedSource =
+      !record.loanDisbursedDate || !record.loanExpiryDate
+        ? records.find(
+            r =>
+              r.id !== record.id &&
+              (r.id === record.parentPolicyId ||
+                (record.parentPolicyId && r.parentPolicyId === record.parentPolicyId) ||
+                (r.policyNo && record.policyNo && r.policyNo === record.policyNo)) &&
+              (r.loanDisbursedDate || r.loanExpiryDate)
+          )
+        : undefined;
+
+    // Existing Policy LOAN DATE: always prioritize saved Loan Date from Premium Arrangement
+    const resolvedLoanDateAd = record.loanDisbursedDate || linkedSource?.loanDisbursedDate || '';
+    const existStartAd = resolvedLoanDateAd || record.policyStartDate || record.start_date || '2024-05-10';
+    const existStartBs =
+      record.loanDisbursedDateBs ||
+      linkedSource?.loanDisbursedDateBs ||
+      (resolvedLoanDateAd ? convertAdToBs(resolvedLoanDateAd) : '') ||
+      record.policyStartDateBs ||
+      convertAdToBs(existStartAd) ||
+      '2081-01-28';
+
+    // Existing Policy LOAN MATURITY DATE: prioritize saved Loan Maturity Date from Premium Arrangement,
+    // or compute from Loan Date + Loan Duration (matching Premium Arrangement)
+    let existMatAd = record.loanExpiryDate || linkedSource?.loanExpiryDate || '';
+    let existMatBs = record.loanExpiryDateBs || linkedSource?.loanExpiryDateBs || '';
+    if (!existMatAd && existStartAd) {
+      const d = new Date(existStartAd);
+      if (!isNaN(d.getTime())) {
+        d.setFullYear(d.getFullYear() + Math.max(1, totalLoanYears));
+        existMatAd = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+        existMatBs = convertAdToBs(existMatAd);
+      }
+    }
+    if (!existMatAd) {
+      existMatAd = record.policyExpiryDate || record.maturity_date || '2025-05-10';
+    }
+    if (!existMatBs) {
+      existMatBs = (existMatAd ? convertAdToBs(existMatAd) : '') || record.policyExpiryDateBs || '2082-01-27';
+    }
+
+    // New renewal policy starts from existing INSURANCE expiry (not loan maturity)
+    const prevInsExpiryAd = record.insuranceTillDate || record.policyExpiryDate || record.maturity_date || '';
+    const todayAd = new Date().toISOString().split('T')[0];
+    let renewAd = todayAd;
+    if (prevInsExpiryAd && prevInsExpiryAd > todayAd) {
+      renewAd = prevInsExpiryAd;
     }
     const renewBs = convertAdToBs(renewAd) || '2083-07-23';
 
@@ -1455,7 +1499,6 @@ export const LoanInsuranceManagement: React.FC = () => {
     const amt = record.loanAmount || 200000;
     const prem = record.premiumAmount || calculatePremium(amt, 12, 350) || 700;
 
-    const totalLoanYears = record.loanDurationYears ?? (record.termMonths ? Math.round(record.termMonths / 12) : 5);
     const oldPaidYears = record.paidYears !== undefined 
       ? record.paidYears 
       : (record.isPremiumSaved && record.premiumPaymentStatus === 'Paid' ? totalLoanYears : 0);
@@ -1501,20 +1544,46 @@ export const LoanInsuranceManagement: React.FC = () => {
   // Renewal Form Change Handlers
   const handleRenewalExistingBsChange = (bs: string) => {
     const ad = bs ? convertBsToAd(bs) : '';
+    const pad = (n: number) => String(n).padStart(2, '0');
+    let matAd = '';
+    let matBs = '';
+    if (ad) {
+      const d = new Date(ad);
+      if (!isNaN(d.getTime())) {
+        d.setFullYear(d.getFullYear() + Math.max(1, renewalForm.loanDurationYears));
+        matAd = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+        matBs = convertAdToBs(matAd);
+      }
+    }
     setRenewalForm(prev => ({
       ...prev,
       existingDateBs: bs,
       existingDateAd: ad || prev.existingDateAd,
+      existingMaturityAd: matAd || prev.existingMaturityAd,
+      existingMaturityBs: matBs || prev.existingMaturityBs,
       savedExistingSuccess: false
     }));
   };
 
   const handleRenewalExistingAdChange = (ad: string) => {
     const bs = ad ? convertAdToBs(ad) : '';
+    const pad = (n: number) => String(n).padStart(2, '0');
+    let matAd = '';
+    let matBs = '';
+    if (ad) {
+      const d = new Date(ad);
+      if (!isNaN(d.getTime())) {
+        d.setFullYear(d.getFullYear() + Math.max(1, renewalForm.loanDurationYears));
+        matAd = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+        matBs = convertAdToBs(matAd);
+      }
+    }
     setRenewalForm(prev => ({
       ...prev,
       existingDateAd: ad,
       existingDateBs: bs || prev.existingDateBs,
+      existingMaturityAd: matAd || prev.existingMaturityAd,
+      existingMaturityBs: matBs || prev.existingMaturityBs,
       savedExistingSuccess: false
     }));
   };
@@ -1675,6 +1744,10 @@ export const LoanInsuranceManagement: React.FC = () => {
       parentPolicyId: renewingPolicy.parentPolicyId || renewingPolicy.id,
       isFirstPolicy: false,
       status: 'renewed',
+      loanDisbursedDate: renewalForm.existingDateAd || baseFields.loanDisbursedDate,
+      loanDisbursedDateBs: renewalForm.existingDateBs || baseFields.loanDisbursedDateBs,
+      loanExpiryDate: renewalForm.existingMaturityAd || baseFields.loanExpiryDate,
+      loanExpiryDateBs: renewalForm.existingMaturityBs || baseFields.loanExpiryDateBs,
       policyStartDate: renewalForm.newRenewDateAd,
       policyStartDateBs: renewalForm.newRenewDateBs,
       policyExpiryDate: renewalForm.newMaturityDateAd,
@@ -1694,13 +1767,24 @@ export const LoanInsuranceManagement: React.FC = () => {
       notes: renewalForm.renewalRemark?.trim() || 'Renewed policy agreement and coverage'
     });
 
+    // Keep Loan Date & Loan Maturity Date synced on the source policy if updated during renewal
+    if (renewalForm.existingDateAd || renewalForm.existingMaturityAd) {
+      loanInsuranceService.updateRecord(renewingPolicy.id, {
+        loanDisbursedDate: renewalForm.existingDateAd || renewingPolicy.loanDisbursedDate,
+        loanDisbursedDateBs: renewalForm.existingDateBs || renewingPolicy.loanDisbursedDateBs,
+        loanExpiryDate: renewalForm.existingMaturityAd || renewingPolicy.loanExpiryDate,
+        loanExpiryDateBs: renewalForm.existingMaturityBs || renewingPolicy.loanExpiryDateBs,
+      });
+    }
+
     // Remove the renewed source policy from the Expired sub-menu while keeping it intact in All Policy / First Policy
     loanInsuranceService.removeRecordFromReportTab(renewingPolicy.id, 'expired');
 
     refreshData();
     setIsRenewalModalOpen(false);
     setRenewingPolicy(null);
-    if (canViewInsReport) {
+    // Keep user on current report sub-tab (e.g. Expired) when renewing from inside Reports
+    if (activeMenu !== 'report' && canViewInsReport) {
       setReportFilter('renewal');
       setActiveMenu('report');
     }
@@ -1765,12 +1849,7 @@ export const LoanInsuranceManagement: React.FC = () => {
     setIsDeactivateModalOpen(false);
     setDeactivatingPolicy(null);
     setDeactivationRemark('');
-
-    // Switch view to Report -> Closed tab immediately
-    if (canViewInsReport) {
-      setReportFilter('closed');
-      setActiveMenu('report');
-    }
+    // Stay on the current tab (e.g. Expired) instead of auto-jumping to Closed sub-menu
   };
 
   // Open Premium & Dues Arrangement Modal (matching image_529b5b18.png)
@@ -1790,16 +1869,23 @@ export const LoanInsuranceManagement: React.FC = () => {
       ? record.paidYears 
       : (record.isPremiumSaved ? (record.premiumPaymentStatus === 'Paid' ? loanTermYears : 0) : 0);
 
-    // Calculate Maturity Date from loanDateAd + loanTermYears
-    let matAd = record.loanExpiryDate || record.policyExpiryDate || record.maturity_date || '';
+    // Calculate Loan Maturity Date from saved loanExpiryDate, or from loanDateAd + loanTermYears
+    let matAd = record.loanExpiryDate || '';
+    let matBs = record.loanExpiryDateBs || '';
     if (!matAd && loanDateAd) {
       const d = new Date(loanDateAd);
       if (!isNaN(d.getTime())) {
-        d.setFullYear(d.getFullYear() + loanTermYears);
+        d.setFullYear(d.getFullYear() + Math.max(1, loanTermYears));
         matAd = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+        matBs = convertAdToBs(matAd);
       }
     }
-    const matBs = record.loanExpiryDateBs || record.policyExpiryDateBs || (matAd ? convertAdToBs(matAd) : '');
+    if (!matAd) {
+      matAd = record.policyExpiryDate || record.maturity_date || '';
+    }
+    if (!matBs) {
+      matBs = (matAd ? convertAdToBs(matAd) : '') || record.policyExpiryDateBs || '';
+    }
 
     const startDateAd = record.policyStartDate || loanDateAd;
     const startDateBs = record.policyStartDateBs || convertAdToBs(startDateAd);
@@ -2004,6 +2090,8 @@ export const LoanInsuranceManagement: React.FC = () => {
       loanDisbursedDateBs: premiumForm.loanDateBs,
       loanExpiryDate: premiumForm.maturityDateAd,
       loanExpiryDateBs: premiumForm.maturityDateBs,
+      policyStartDate: premiumForm.insuranceStartDateAd || premiumTargetPolicy.policyStartDate,
+      policyStartDateBs: premiumForm.insuranceStartDateBs || premiumTargetPolicy.policyStartDateBs,
       insuranceTillDate: premiumForm.insuranceTillDateAd,
       insuranceTillDateBs: premiumForm.insuranceTillDateBs,
       loanDurationYears: premiumForm.loanTermYears,
@@ -2022,7 +2110,8 @@ export const LoanInsuranceManagement: React.FC = () => {
     refreshData();
     setIsPremiumModalOpen(false);
     setPremiumTargetPolicy(null);
-    if (canViewInsReport) {
+    // Keep user on current report sub-tab (e.g. Expired) when saving from inside Reports
+    if (activeMenu !== 'report' && canViewInsReport) {
       setReportFilter('premium');
       setActiveMenu('report');
     }
@@ -6852,7 +6941,11 @@ export const LoanInsuranceManagement: React.FC = () => {
                         type="text"
                         placeholder="YYYY-MM-DD"
                         value={premiumForm.maturityDateBs}
-                        onChange={e => setPremiumForm(p => ({ ...p, maturityDateBs: e.target.value }))}
+                        onChange={e => {
+                          const bs = e.target.value;
+                          const ad = bs ? convertBsToAd(bs) : '';
+                          setPremiumForm(p => ({ ...p, maturityDateBs: bs, maturityDateAd: ad || p.maturityDateAd }));
+                        }}
                         className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:outline-hidden focus:ring-1 focus:ring-blue-600"
                       />
                     </div>
@@ -6861,7 +6954,11 @@ export const LoanInsuranceManagement: React.FC = () => {
                       <input
                         type="date"
                         value={premiumForm.maturityDateAd}
-                        onChange={e => setPremiumForm(p => ({ ...p, maturityDateAd: e.target.value }))}
+                        onChange={e => {
+                          const ad = e.target.value;
+                          const bs = ad ? convertAdToBs(ad) : '';
+                          setPremiumForm(p => ({ ...p, maturityDateAd: ad, maturityDateBs: bs || p.maturityDateBs }));
+                        }}
                         className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:outline-hidden focus:ring-1 focus:ring-blue-600"
                       />
                     </div>

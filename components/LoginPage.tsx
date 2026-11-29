@@ -4,7 +4,7 @@ import { storageService } from '../services/storageService';
 import { setAuthToken } from '../services/authToken';
 import { 
   Lock, User as UserIcon, AlertCircle, Eye, EyeOff, ArrowRight, 
-  KeyRound, CheckCircle2, ShieldCheck, Mail, ArrowLeft, RefreshCw, Smartphone
+  KeyRound, CheckCircle2, ShieldCheck, Mail, ArrowLeft, RefreshCw
 } from 'lucide-react';
 import { ForgotPasswordModal } from './ForgotPasswordModal';
 import { User } from '../types';
@@ -432,6 +432,8 @@ export const LoginPage: React.FC = () => {
           className={`w-full ${
             twoStepChallenge?.method === 'authenticator_setup'
               ? 'bg-[#091124]/60 backdrop-blur-md px-6 py-7 sm:px-8 sm:py-8'
+              : twoStepChallenge
+              ? 'md:w-[56%] bg-[#091124]/60 backdrop-blur-md px-7 py-9 sm:px-10 sm:py-11'
               : 'md:w-[56%] bg-[#0f1322]/20 backdrop-blur-sm p-7 sm:p-10 md:p-11'
           } flex flex-col justify-center`}
         >
@@ -447,22 +449,28 @@ export const LoginPage: React.FC = () => {
                 Scan the QR code and enter the 6-digit code
               </p>
             </div>
+          ) : twoStepChallenge ? (
+            <div className="text-center mb-6">
+              <div className="w-11 h-11 rounded-2xl bg-emerald-500/20 border border-emerald-400/35 text-emerald-300 flex items-center justify-center mx-auto mb-3.5 shadow-[0_8px_24px_rgba(16,185,129,0.2)]">
+                {twoStepChallenge.method === 'email' ? <Mail size={21} /> : <ShieldCheck size={22} />}
+              </div>
+              <h2 className="text-[22px] sm:text-[24px] font-bold text-white tracking-tight leading-none whitespace-nowrap">
+                Enter 6-Digit Code
+              </h2>
+              <p className="text-slate-200/80 text-[12.5px] font-medium mt-2 whitespace-nowrap">
+                {twoStepChallenge.method === 'email'
+                  ? `Sent to ${twoStepChallenge.maskedEmail}`
+                  : 'From your Google Authenticator app'}
+              </p>
+            </div>
           ) : (
             <div className="mb-6">
               <h2 className="text-2xl sm:text-[30px] font-black text-white tracking-tight leading-tight drop-shadow-sm">
-                {needsBootstrap
-                  ? 'Initial Admin Setup'
-                  : twoStepChallenge
-                  ? '2-Step Verification'
-                  : 'Sign in to your account'}
+                {needsBootstrap ? 'Initial Admin Setup' : 'Sign in to your account'}
               </h2>
               <p className="text-slate-100/85 text-xs sm:text-sm font-medium mt-1.5">
                 {needsBootstrap
                   ? 'No accounts exist yet. Create your primary administrator account with a strong password.'
-                  : twoStepChallenge
-                  ? twoStepChallenge.method === 'authenticator'
-                    ? 'Open Google Authenticator and enter the 6-digit code.'
-                    : `Enter the 6-digit code sent to ${twoStepChallenge.maskedEmail}`
                   : 'Enter your credentials to access the system.'}
               </p>
             </div>
@@ -539,42 +547,24 @@ export const LoginPage: React.FC = () => {
             </form>
           ) : twoStepChallenge ? (
             <form onSubmit={handleVerifyTwoStepOtp} className="space-y-4">
-              {twoStepChallenge.method === 'authenticator_setup' ? (
-                twoStepChallenge.qrDataUrl ? (
-                  <div className="flex justify-center">
-                    <div className="inline-flex items-center justify-center bg-white rounded-2xl p-2 shadow-[0_12px_30px_rgba(0,0,0,0.35)] ring-1 ring-white/40">
-                      <img
-                        src={twoStepChallenge.qrDataUrl}
-                        alt="Google Authenticator Setup QR Code"
-                        className="w-[176px] h-[176px] block rounded-lg"
-                      />
-                    </div>
+              {twoStepChallenge.method === 'authenticator_setup' && twoStepChallenge.qrDataUrl && (
+                <div className="flex justify-center">
+                  <div className="inline-flex items-center justify-center bg-white rounded-2xl p-2 shadow-[0_12px_30px_rgba(0,0,0,0.35)] ring-1 ring-white/40">
+                    <img
+                      src={twoStepChallenge.qrDataUrl}
+                      alt="Google Authenticator Setup QR Code"
+                      className="w-[176px] h-[176px] block rounded-lg"
+                    />
                   </div>
-                ) : null
-              ) : twoStepChallenge.method === 'authenticator' ? (
-                <div className="flex items-center space-x-2.5 bg-emerald-500/20 border border-emerald-400/35 text-emerald-100 p-3 rounded-xl text-xs font-semibold backdrop-blur-sm">
-                  <Smartphone size={16} className="shrink-0 text-emerald-300" />
-                  <span>Google Authenticator code (refreshes every 30 seconds)</span>
-                </div>
-              ) : (
-                <div className="flex items-center space-x-2.5 bg-emerald-500/20 border border-emerald-400/35 text-emerald-100 p-3 rounded-xl text-xs font-semibold backdrop-blur-sm">
-                  <Mail size={16} className="shrink-0 text-emerald-300" />
-                  <span>Code sent to <strong className="text-white">{twoStepChallenge.maskedEmail}</strong> (valid for 5 minutes)</span>
                 </div>
               )}
 
-              <div className="space-y-1.5 pt-1">
-                <label
-                  className={`text-xs font-semibold text-slate-200/95 block whitespace-nowrap ${
-                    twoStepChallenge.method === 'authenticator_setup' ? 'text-center' : ''
-                  }`}
-                >
-                  {twoStepChallenge.method === 'authenticator_setup'
-                    ? 'Enter 6-Digit Verification Code'
-                    : twoStepChallenge.method === 'authenticator'
-                    ? 'Google Authenticator 6-Digit Code'
-                    : '6-Digit Verification Code (OTP)'}
-                </label>
+              <div className="space-y-1.5">
+                {twoStepChallenge.method === 'authenticator_setup' && (
+                  <label className="text-xs font-semibold text-slate-200/95 block text-center whitespace-nowrap">
+                    Enter 6-Digit Verification Code
+                  </label>
+                )}
                 <input
                   ref={otpInputRef}
                   type="text"
@@ -584,7 +574,10 @@ export const LoginPage: React.FC = () => {
                   value={twoStepOtp}
                   onChange={e => setTwoStepOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
                   placeholder="000000"
-                  className="login-glass-input w-full h-12 bg-white/10 hover:bg-white/15 focus:bg-white/20 border border-white/30 focus:border-emerald-400/80 rounded-xl pl-[0.45em] pr-2 text-center text-[22px] font-mono tabular-nums font-bold tracking-[0.45em] text-white outline-none focus:ring-2 focus:ring-emerald-400/25 transition-all placeholder:text-white/35"
+                  aria-label="Enter 6-digit verification code"
+                  className={`login-glass-input w-full ${
+                    twoStepChallenge.method === 'authenticator_setup' ? 'h-12 text-[22px]' : 'h-[52px] text-[24px]'
+                  } bg-white/10 hover:bg-white/15 focus:bg-white/20 border border-white/30 focus:border-emerald-400/80 rounded-xl pl-[0.45em] pr-2 text-center font-mono tabular-nums font-bold tracking-[0.45em] text-white outline-none focus:ring-2 focus:ring-emerald-400/25 transition-all placeholder:text-white/35`}
                   required
                 />
               </div>
@@ -596,9 +589,9 @@ export const LoginPage: React.FC = () => {
                 </div>
               )}
 
-              {successToast && !error && twoStepChallenge.method !== 'authenticator_setup' && (
-                <div className="flex items-center space-x-2.5 bg-emerald-500/25 text-emerald-100 p-3 rounded-xl border border-emerald-400/40 text-xs font-bold animate-in fade-in backdrop-blur-sm">
-                  <CheckCircle2 size={16} className="text-emerald-300 shrink-0" />
+              {successToast && !error && twoStepChallenge.method === 'email' && (
+                <div className="flex items-center space-x-2 bg-emerald-500/25 text-emerald-100 px-3 py-2.5 rounded-xl border border-emerald-400/40 text-xs font-semibold animate-in fade-in">
+                  <CheckCircle2 size={15} className="text-emerald-300 shrink-0" />
                   <span>{successToast}</span>
                 </div>
               )}
