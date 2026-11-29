@@ -22,7 +22,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!api/|sw\\.js|registerSW\\.js|manifest\\.webmanifest|workbox-.*\\.js|.*\\.(?:png|jpg|jpeg|svg|ico|webp|woff2?|css|js|json|webmanifest)).*)",
+      "source": "/((?!api/|robots\\.txt|sw\\.js|registerSW\\.js|manifest\\.webmanifest|workbox-.*\\.js|.*\\.(?:png|jpg|jpeg|svg|ico|webp|woff2?|css|js|json|webmanifest)).*)",
       "destination": "/index.html"
     }
   ]
