@@ -1233,24 +1233,19 @@ export const MemberIdCardModule: React.FC<MemberIdCardModuleProps> = ({
 
     cardsToPrint.forEach(card => {
       if (cardSide === 'front') {
-        cardItemsHtml.push(`<div class="card-unit">${buildCardPrintHtml(card, 'front')}</div>`);
+        cardItemsHtml.push(`<div class="card-page"><div class="card-unit">${buildCardPrintHtml(card, 'front')}</div></div>`);
       } else if (cardSide === 'back') {
-        cardItemsHtml.push(`<div class="card-unit">${buildCardPrintHtml(card, 'back')}</div>`);
+        cardItemsHtml.push(`<div class="card-page"><div class="card-unit">${buildCardPrintHtml(card, 'back')}</div></div>`);
       } else {
         cardItemsHtml.push(
-          `<div class="card-pair">${buildCardPrintHtml(card, 'front')}${buildCardPrintHtml(card, 'back')}</div>`
+          `<div class="card-page"><div class="card-pair">${buildCardPrintHtml(card, 'front')}${buildCardPrintHtml(card, 'back')}</div></div>`
         );
       }
     });
 
-    const gridLayoutCss =
-      cardSide === 'both'
-        ? isVert
-          ? 'display:flex;flex-wrap:wrap;gap:6mm;justify-content:flex-start;'
-          : 'display:flex;flex-direction:column;gap:5mm;align-items:center;'
-        : isVert
-        ? 'display:grid;grid-template-columns:repeat(3, 54mm);gap:6mm;justify-content:center;'
-        : 'display:grid;grid-template-columns:repeat(2, 85.6mm);gap:5mm;justify-content:center;';
+    const pairDirectionCss = isVert
+      ? 'display: flex; flex-direction: row; gap: 6mm; align-items: center; justify-content: center;'
+      : 'display: flex; flex-direction: column; gap: 6mm; align-items: center; justify-content: center;';
 
     const htmlDoc = `<!DOCTYPE html>
 <html lang="en">
@@ -1258,12 +1253,26 @@ export const MemberIdCardModule: React.FC<MemberIdCardModuleProps> = ({
   <meta charset="UTF-8" />
   <title>Member ID Cards - ${escapeHtml(orgName)}</title>
   <style>
-    @page { size: A4 portrait; margin: 10mm; }
+    @page { margin: 10mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
     body { margin: 0; padding: 0; font-family: 'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif; background: #ffffff; }
-    .print-sheet { ${gridLayoutCss} }
+    .print-sheet { display: block; }
+    .card-page {
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      padding: 2mm 0;
+      break-inside: avoid;
+      page-break-inside: avoid;
+      break-after: page;
+      page-break-after: always;
+    }
+    .card-page:last-child {
+      break-after: auto;
+      page-break-after: auto;
+    }
     .card-unit { break-inside: avoid; page-break-inside: avoid; }
-    .card-pair { display: flex; gap: 4mm; align-items: center; break-inside: avoid; page-break-inside: avoid; }
+    .card-pair { ${pairDirectionCss} break-inside: avoid; page-break-inside: avoid; }
   </style>
 </head>
 <body>
@@ -2706,7 +2715,7 @@ export const MemberIdCardModule: React.FC<MemberIdCardModuleProps> = ({
                   <span>Bulk Print Sheet Preview ({selectedBulkCards.length} Selected)</span>
                 </h3>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Format: {activeTemplate.name} · Prints cleanly on A4 paper with CR80 dimensions.
+                  Format: {activeTemplate.name} · Prints 1 ID card per page with exact CR80 dimensions.
                 </p>
               </div>
               <button
