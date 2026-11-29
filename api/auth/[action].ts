@@ -41,6 +41,7 @@ import {
   getUserTotpEntry,
   getUserTotpSecret,
   normalizeTwoStepFrequency,
+  resolveTotpIssuer,
   setUserTotpSecret,
   signTotpSetupToken,
   signTwoStepTrustToken,
@@ -304,6 +305,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       let twoStepCompanyName = "Ratauli Saving and Credit Cooperative Ltd";
       let twoStepCompanyAddress = "Pipra Rural Municipality -6 (Mahottari)";
       let twoStepLogoUrl = "";
+      let twoStepIssuerName = "";
       try {
         const { data: settingsRow } = await sb
           .from("settings")
@@ -320,6 +322,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             twoStepMethod = sData.twoStepLoginMethod;
           }
           twoStepFrequency = normalizeTwoStepFrequency(sData.twoStepFrequency);
+          if (typeof sData.twoStepIssuerName === "string" && sData.twoStepIssuerName.trim()) {
+            twoStepIssuerName = sData.twoStepIssuerName.trim();
+          }
           if (typeof sData.systemName === "string" && sData.systemName.trim()) {
             twoStepCompanyName = sData.systemName.trim();
           }
@@ -395,7 +400,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             return res.status(503).json({ success: false, message: "Server SESSION_SECRET is not configured." });
           }
           const pendingSecret = generateTotpSecret();
-          const issuer = (twoStepCompanyName || "Ratauli SACCOS").slice(0, 40);
+          const issuer = resolveTotpIssuer(twoStepIssuerName);
           const otpAuthUri = buildOtpAuthUri({
             secret: pendingSecret,
             accountName: safeUser.username,
@@ -776,12 +781,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (!secretKey) return res.status(503).json({ success: false, message: "Server SESSION_SECRET is not configured." });
 
       const sb = getServerSupabase();
-      let issuer = "Ratauli SACCOS";
+      let issuer = resolveTotpIssuer();
       if (sb) {
         try {
           const { data: settingsRow } = await sb.from("settings").select("data").eq("id", "global").maybeSingle();
-          const sName = (settingsRow?.data as Record<string, unknown> | null)?.systemName;
-          if (typeof sName === "string" && sName.trim()) issuer = sName.trim().slice(0, 40);
+          const sIssuer = (settingsRow?.data as Record<string, unknown> | null)?.twoStepIssuerName;
+          issuer = resolveTotpIssuer(sIssuer);
         } catch {
           // default issuer
         }

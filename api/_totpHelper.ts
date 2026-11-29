@@ -89,22 +89,35 @@ export function verifyTotpCode(secretBase32: string, rawCode: string, driftSteps
   return false;
 }
 
+export const DEFAULT_TOTP_ISSUER = "Ratauli SACCOS";
+
+export function resolveTotpIssuer(customIssuer?: unknown): string {
+  if (typeof customIssuer === "string") {
+    const normalized = customIssuer.replace(/:/g, "").replace(/\s+/g, " ").trim();
+    if (normalized) return normalized.slice(0, 48);
+  }
+  return DEFAULT_TOTP_ISSUER;
+}
+
 export function buildOtpAuthUri(params: {
   secret: string;
   accountName: string;
-  issuer: string;
+  issuer?: string;
 }): string {
-  const cleanIssuer = (params.issuer || "Ratauli SACCOS").replace(/:/g, "").trim();
-  const cleanAccount = (params.accountName || "user").replace(/:/g, "").trim();
+  const cleanIssuer = resolveTotpIssuer(params.issuer);
+  const cleanAccount =
+    (params.accountName || "user").replace(/:/g, "").replace(/\s+/g, " ").trim() || "user";
   const label = `${encodeURIComponent(cleanIssuer)}:${encodeURIComponent(cleanAccount)}`;
-  const qs = new URLSearchParams({
-    secret: params.secret,
-    issuer: cleanIssuer,
-    algorithm: "SHA1",
-    digits: "6",
-    period: "30",
-  });
-  return `otpauth://totp/${label}?${qs.toString()}`;
+  // RFC 3986 percent-encoding (%20) instead of URLSearchParams (+) because
+  // Google Authenticator renders '+' literally in the issuer display name.
+  const query = [
+    `secret=${encodeURIComponent(params.secret)}`,
+    `issuer=${encodeURIComponent(cleanIssuer)}`,
+    `algorithm=SHA1`,
+    `digits=6`,
+    `period=30`,
+  ].join("&");
+  return `otpauth://totp/${label}?${query}`;
 }
 
 export async function generateQrDataUrl(otpAuthUri: string): Promise<string> {

@@ -21,6 +21,7 @@ import {
   getUserTotpEntry,
   getUserTotpSecret,
   normalizeTwoStepFrequency,
+  resolveTotpIssuer,
   setUserTotpSecret,
   signTotpSetupToken,
   signTwoStepTrustToken,
@@ -905,6 +906,7 @@ app.post("/api/auth/login", async (req, res) => {
     let twoStepCompanyName = "Ratauli Saving and Credit Cooperative Ltd";
     let twoStepCompanyAddress = "Pipra Rural Municipality -6 (Mahottari)";
     let twoStepLogoUrl = "";
+    let twoStepIssuerName = "";
     try {
       const { data: settingsRow } = await sb
         .from("settings")
@@ -921,6 +923,9 @@ app.post("/api/auth/login", async (req, res) => {
           twoStepMethod = sData.twoStepLoginMethod;
         }
         twoStepFrequency = normalizeTwoStepFrequency(sData.twoStepFrequency);
+        if (typeof sData.twoStepIssuerName === "string" && sData.twoStepIssuerName.trim()) {
+          twoStepIssuerName = sData.twoStepIssuerName.trim();
+        }
         if (typeof sData.systemName === "string" && sData.systemName.trim()) {
           twoStepCompanyName = sData.systemName.trim();
         }
@@ -996,7 +1001,7 @@ app.post("/api/auth/login", async (req, res) => {
 
       if (twoStepMethod === "authenticator") {
         const pendingSecret = generateTotpSecret();
-        const issuer = (twoStepCompanyName || "Ratauli SACCOS").slice(0, 40);
+        const issuer = resolveTotpIssuer(twoStepIssuerName);
         const otpAuthUri = buildOtpAuthUri({
           secret: pendingSecret,
           accountName: safeUser.username,
@@ -1428,14 +1433,12 @@ app.post("/api/auth/totp-setup", requireAuth, async (req: AuthenticatedRequest, 
   try {
     const authUser = req.authUser!;
     const sb = getServerSupabase();
-    let issuer = "Ratauli SACCOS";
+    let issuer = resolveTotpIssuer();
     if (sb) {
       try {
         const { data: settingsRow } = await sb.from("settings").select("data").eq("id", "global").maybeSingle();
-        const sName = (settingsRow?.data as Record<string, unknown> | null)?.systemName;
-        if (typeof sName === "string" && sName.trim()) {
-          issuer = sName.trim().slice(0, 40);
-        }
+        const sIssuer = (settingsRow?.data as Record<string, unknown> | null)?.twoStepIssuerName;
+        issuer = resolveTotpIssuer(sIssuer);
       } catch {
         // default issuer
       }

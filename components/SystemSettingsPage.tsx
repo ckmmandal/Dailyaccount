@@ -676,6 +676,75 @@ const SystemSettingsPage: React.FC = () => {
               </div>
             </div>
 
+            {/* Google Authenticator Display Name (Issuer Label shown after scanning QR) */}
+            <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs space-y-2">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-700 flex items-center space-x-1.5">
+                  <Smartphone size={13} className="text-emerald-600" />
+                  <span>Google Authenticator Display Name</span>
+                </span>
+                <span className="text-[10px] font-semibold text-slate-500">
+                  Preview:{' '}
+                  <strong className="text-slate-800">
+                    {(settings.twoStepIssuerName || '').replace(/:/g, '').replace(/\s+/g, ' ').trim() || 'Ratauli SACCOS'}: {user?.username || 'admin'}
+                  </strong>
+                </span>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  maxLength={48}
+                  value={settings.twoStepIssuerName ?? ''}
+                  onChange={e =>
+                    setSettings(prev => (prev ? { ...prev, twoStepIssuerName: e.target.value } : prev))
+                  }
+                  placeholder="Ratauli SACCOS"
+                  className="flex-1 h-9 bg-slate-50 border border-slate-200 focus:border-emerald-500 rounded-lg px-3 text-xs font-semibold text-slate-800 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!settings) return;
+                    const cleanedIssuer = (settings.twoStepIssuerName || '')
+                      .replace(/:/g, '')
+                      .replace(/\s+/g, ' ')
+                      .trim()
+                      .slice(0, 48);
+                    const nextSettings: SystemSettings = {
+                      ...settings,
+                      twoStepIssuerName: cleanedIssuer,
+                      logoUrl: settings.logoUrl && !settings.logoUrl.includes('picsum.photos') ? settings.logoUrl : ''
+                    };
+                    setSettings(nextSettings);
+                    try {
+                      localStorage.setItem('ZEN_AUTH_SETTINGS', JSON.stringify(nextSettings));
+                      localStorage.setItem('saccos_db_settings', JSON.stringify(nextSettings));
+                      window.dispatchEvent(new Event('settingsUpdated'));
+                      window.dispatchEvent(new Event('storage'));
+                      await storageService.saveSettings(nextSettings);
+                      await storageService.saveLog(
+                        user?.username || 'admin',
+                        'UPDATE_TWO_STEP_ISSUER',
+                        `Updated Google Authenticator display name to "${cleanedIssuer || 'Ratauli SACCOS'}"`
+                      );
+                      await refreshSettings();
+                      setSaved(true);
+                      setTimeout(() => setSaved(false), 2000);
+                    } catch {
+                      // localStorage & event already updated
+                    }
+                  }}
+                  className="px-4 h-9 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold inline-flex items-center justify-center space-x-1.5 shadow-xs transition-all whitespace-nowrap cursor-pointer"
+                >
+                  <Save size={13} />
+                  <span>Save Name</span>
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-500 font-medium">
+                This name appears in Google Authenticator when a user scans the QR code (leave blank to use <strong>Ratauli SACCOS</strong>).
+              </p>
+            </div>
+
             {/* Super Admin Personal Google Authenticator Pairing Card */}
             <AuthenticatorSetupCard compact />
           </div>
