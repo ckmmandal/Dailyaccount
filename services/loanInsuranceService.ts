@@ -825,234 +825,27 @@ export const DEFAULT_INSURANCE_COMPANIES: InsurancePartnerCompany[] = [
   }
 ];
 
-export const INITIAL_LOAN_INSURANCE_RECORDS: LoanInsuranceRecord[] = [
-  {
-    id: 'ins_rec_1',
-    sn: 1,
-    name: 'Sita Devi Chaudhary',
-    memberName: 'Sita Devi Chaudhary',
-    gender: 'Female',
-    citizenshipNo: '18-01-75-01234',
-    memberId: 'RSCC-MEM-1042',
-    policyNo: 'POL-2024-001',
-    dateOfBirth: '1990-04-15',
-    dateOfBirthBs: '2047-01-02',
-    age: 34,
-    address: 'Ratauli-3, Mahottari',
-    nomineeName: 'Ramesh Chaudhary',
-    nomineeRelation: 'Husband',
-    nomineeDob: '1988-06-20',
-    nomineeDobBs: '2045-03-06',
-    nomineeGender: 'Male',
-    loanType: 'Agricultural Term Loan',
-    loanAmount: 350000,
-    outstandingBalance: 350000,
-    premiumAmount: 1225,
-    sumAssured: 350000,
-    policyStartDate: '2024-01-15',
-    policyStartDateBs: '2080-10-01',
-    policyExpiryDate: '2025-01-14',
-    policyExpiryDateBs: '2081-09-30',
-    termMonths: 12,
-    occupation: 'Agriculture',
-    disability: 'None',
-    livingActiveLife: 'Yes',
-    livingStatus: 'Active / Normal Life',
-    branchId: '1',
-    status: 'start_policy',
-    isFirstPolicy: true,
-    isPremiumSaved: false,
-    insuranceCompany: 'Nepal Micro Insurance Co. Ltd.',
-    insuranceType: 'Credit Life Protection',
-    confidence: 99.5,
-    premiumPaymentStatus: 'Paid',
-    premiumPaymentRemark: 'Annual premium collected upfront during loan disbursement',
-    signatureMember: 'Verified Digital Touchmark',
-    signatureOfficer: 'Deepak Jha (Loan Officer)',
-    signatureManager: 'Chandra Shekhar Mandal (General Manager)',
-    notes: 'Regular active microloan insurance policy for farming expansion',
-    createdAt: 1705276800000,
-    updatedAt: 1705276800000
-  },
-  {
-    id: 'ins_rec_2',
-    sn: 2,
-    name: 'Rajesh Kumar Yadav',
-    memberName: 'Rajesh Kumar Yadav',
-    gender: 'Male',
-    citizenshipNo: '18-01-72-04567',
-    memberId: 'RSCC-MEM-1189',
-    policyNo: 'POL-2024-002',
-    dateOfBirth: '1985-09-10',
-    dateOfBirthBs: '2042-05-25',
-    age: 39,
-    address: 'Jaleshwar-5, Mahottari',
-    nomineeName: 'Sunita Yadav',
-    nomineeRelation: 'Wife',
-    nomineeDob: '1991-02-12',
-    nomineeDobBs: '2047-10-30',
-    nomineeGender: 'Female',
-    loanType: 'Business Microloan',
-    loanAmount: 500000,
-    outstandingBalance: 500000,
-    premiumAmount: 1750,
-    sumAssured: 500000,
-    policyStartDate: '2024-03-01',
-    policyStartDateBs: '2080-11-18',
-    policyExpiryDate: '2025-03-01',
-    policyExpiryDateBs: '2081-11-17',
-    termMonths: 12,
-    occupation: 'Small Business',
-    disability: 'None',
-    livingActiveLife: 'Yes',
-    livingStatus: 'Active / Normal Life',
-    branchId: '1',
-    status: 'renewed',
-    insuranceCompany: 'National Life Insurance Co. Ltd.',
-    insuranceType: 'Credit Life Protection',
-    confidence: 99.0,
-    premiumPaymentStatus: 'Paid',
-    premiumPaymentRemark: 'Renewal premium settled via savings deduction',
-    signatureMember: 'Verified Digital Touchmark',
-    signatureOfficer: 'Deepak Jha (Loan Officer)',
-    signatureManager: 'Chandra Shekhar Mandal (General Manager)',
-    notes: 'Renewed business loan coverage for retail store inventory',
-    createdAt: 1709251200000,
-    updatedAt: 1709251200000
-  },
-  {
-    id: 'ins_rec_3',
-    sn: 3,
-    name: 'Binod Kumar Mandal',
-    memberName: 'Binod Kumar Mandal',
-    gender: 'Male',
-    citizenshipNo: '18-02-76-08912',
-    memberId: 'RSCC-MEM-1250',
-    policyNo: 'POL-2024-003',
-    dateOfBirth: '1994-11-22',
-    dateOfBirthBs: '2051-08-07',
-    age: 30,
-    address: 'Pipra-2, Mahottari',
-    nomineeName: 'Gita Devi Mandal',
-    nomineeRelation: 'Mother',
-    nomineeDob: '1972-01-10',
-    nomineeDobBs: '2028-09-27',
-    nomineeGender: 'Female',
-    loanType: 'Personal Term Loan',
-    loanAmount: 200000,
-    outstandingBalance: 200000,
-    premiumAmount: 700,
-    sumAssured: 200000,
-    policyStartDate: '2024-05-10',
-    policyStartDateBs: '2081-01-28',
-    policyExpiryDate: '2025-05-10',
-    policyExpiryDateBs: '2082-01-27',
-    termMonths: 12,
-    occupation: 'Service',
-    disability: 'None',
-    livingActiveLife: 'Yes',
-    livingStatus: 'Active / Normal Life',
-    branchId: '2',
-    status: 'start_policy',
-    isFirstPolicy: true,
-    isPremiumSaved: false,
-    insuranceCompany: 'Sanima GIC Insurance Ltd.',
-    insuranceType: 'Credit Life Protection',
-    confidence: 98.8,
-    premiumPaymentStatus: 'Paid',
-    premiumPaymentRemark: 'Paid at Pipra Service Counter',
-    signatureMember: 'Verified Digital Touchmark',
-    signatureOfficer: 'Suresh Thakur (Loan Officer)',
-    signatureManager: 'Chandra Shekhar Mandal (General Manager)',
-    notes: 'Personal financing insurance coverage',
-    createdAt: 1715308800000,
-    updatedAt: 1715308800000
-  },
-  {
-    id: 'ins_rec_4',
-    sn: 4,
-    name: 'Sunil Kumar Sah',
-    memberName: 'Sunil Kumar Sah',
-    gender: 'Male',
-    citizenshipNo: '18-01-79-11223',
-    memberId: 'RSCC-MEM-1304',
-    policyNo: 'POL-2024-004',
-    dateOfBirth: '1992-07-18',
-    dateOfBirthBs: '2049-04-03',
-    age: 32,
-    address: 'Ratauli-1, Mahottari',
-    nomineeName: 'Rekha Devi Sah',
-    nomineeRelation: 'Wife',
-    nomineeDob: '1995-04-12',
-    nomineeDobBs: '2051-12-30',
-    nomineeGender: 'Female',
-    loanType: 'Agricultural Term Loan',
-    loanAmount: 400000,
-    outstandingBalance: 400000,
-    premiumAmount: 1400,
-    sumAssured: 400000,
-    policyStartDate: '2024-06-01',
-    policyStartDateBs: '2081-02-19',
-    policyExpiryDate: '2025-06-01',
-    policyExpiryDateBs: '2082-02-18',
-    termMonths: 12,
-    occupation: 'Agriculture',
-    disability: 'None',
-    livingActiveLife: 'Yes',
-    livingStatus: 'Active / Normal Life',
-    branchId: '1',
-    status: 'Active',
-    insuranceCompany: 'Internal Cooperative Credit Protection Fund',
-    insuranceType: 'Credit Life Protection',
-    confidence: 98.5,
-    premiumPaymentStatus: 'Paid',
-    premiumPaymentRemark: 'Direct debit from cooperative savings account',
-    signatureMember: 'Verified Digital Touchmark',
-    signatureOfficer: 'Deepak Jha (Loan Officer)',
-    signatureManager: 'Chandra Shekhar Mandal (General Manager)',
-    notes: 'Micro-irrigation equipment loan protection',
-    createdAt: 1717200000000,
-    updatedAt: 1717200000000
-  }
+const LEGACY_DEMO_RECORD_SIGNATURES: Array<{ id: string; policyNo: string; citizenshipNo: string }> = [
+  { id: 'ins_rec_1', policyNo: 'POL-2024-001', citizenshipNo: '18-01-75-01234' },
+  { id: 'ins_rec_2', policyNo: 'POL-2024-002', citizenshipNo: '18-01-72-04567' },
+  { id: 'ins_rec_3', policyNo: 'POL-2024-003', citizenshipNo: '18-02-76-08912' },
+  { id: 'ins_rec_4', policyNo: 'POL-2024-004', citizenshipNo: '18-01-79-11223' },
 ];
 
-export const INITIAL_CLAIMS: InsuranceClaimRecord[] = [
-  {
-    id: 'claim_1',
-    claimNo: 'CLM-2024-001',
-    insuranceRecordId: 'ins_rec_2',
-    policyNo: 'POL-2024-002',
-    memberId: 'RSCC-MEM-1189',
-    memberName: 'Rajesh Kumar Yadav',
-    citizenshipNo: '18-01-72-04567',
-    loanAccountNo: 'LN-2024-1189',
-    branchId: '1',
-    claimDate: '2024-10-15',
-    claimDateBs: '2081-06-29',
-    incidentDate: '2024-10-01',
-    incidentDateBs: '2081-06-15',
-    claimCause: 'Permanent Disability',
-    outstandingLoanAtClaim: 320000,
-    claimAmountRequested: 320000,
-    claimAmountApproved: 320000,
-    disbursedAmount: 320000,
-    disbursementDate: '2024-11-02',
-    disbursementDateBs: '2081-07-17',
-    payoutMethod: 'Direct Account Transfer',
-    lifecycleStage: 'Settlement Receipt',
-    status: 'Settled',
-    insurerReferenceNo: 'NLI-CLM-9823',
-    settlementDate: '2024-11-02',
-    settlementDateBs: '2081-07-17',
-    settlementVoucherNo: 'VCH-CLM-2081-04',
-    verifiedBy: 'Deepak Jha (Loan Officer)',
-    approvedBy: 'Board of Directors & National Life',
-    remarks: 'Approved by National Life Insurance. Medical certificate and board verification completed.',
-    supportingDocuments: ['Disability Medical Certificate', 'Ward Recommendation Letter', 'Citizenship Copy', 'Loan Deed'],
-    createdAt: 1728950400000,
-    updatedAt: 1730505600000
-  }
-];
+const isLegacyDemoInsuranceRecord = (r: Partial<LoanInsuranceRecord>): boolean =>
+  LEGACY_DEMO_RECORD_SIGNATURES.some(
+    sig =>
+      String(r.id || '') === sig.id &&
+      (String(r.policyNo || '') === sig.policyNo || String(r.citizenshipNo || '') === sig.citizenshipNo)
+  );
+
+const isLegacyDemoClaim = (c: Partial<InsuranceClaimRecord>): boolean =>
+  String(c.id || '') === 'claim_1' &&
+  (String(c.claimNo || '') === 'CLM-2024-001' || String(c.insuranceRecordId || '') === 'ins_rec_2');
+
+export const INITIAL_LOAN_INSURANCE_RECORDS: LoanInsuranceRecord[] = [];
+
+export const INITIAL_CLAIMS: InsuranceClaimRecord[] = [];
 
 export interface ExtractedOcrData {
   name?: string;
@@ -1091,14 +884,22 @@ export interface ExtractedOcrData {
 }
 
 export const loanInsuranceService = {
-  // Get all policies
+  // Get all policies (reads local cache only; never auto-seeds demo rows or writes to Supabase)
   getRecords(): LoanInsuranceRecord[] {
     try {
       const stored = localStorage.getItem(STORAGE_KEYS.RECORDS);
       if (stored) {
         const parsed: LoanInsuranceRecord[] = JSON.parse(stored);
+        if (!Array.isArray(parsed)) return [];
         let changed = false;
-        const cleaned = parsed.map(r => {
+        const withoutLegacyDemo = parsed.filter(r => {
+          if (isLegacyDemoInsuranceRecord(r)) {
+            changed = true;
+            return false;
+          }
+          return true;
+        });
+        const cleaned = withoutLegacyDemo.map(r => {
           const rec = { ...r };
           if (rec.policyStartDate && (rec.policyStartDate.includes('46335') || rec.policyStartDate.length > 10)) {
             rec.policyStartDate = '2026-11-09';
@@ -1125,8 +926,7 @@ export const loanInsuranceService = {
     } catch {
       // ignore
     }
-    this.saveRecords(INITIAL_LOAN_INSURANCE_RECORDS);
-    return INITIAL_LOAN_INSURANCE_RECORDS;
+    return [];
   },
 
   // Save all policies (syncs to localStorage & Supabase)
@@ -1522,18 +1322,23 @@ export const loanInsuranceService = {
     });
   },
 
-  // Claims
+  // Claims (reads local cache only; never auto-seeds demo rows or writes to Supabase)
   getClaims(): InsuranceClaimRecord[] {
     try {
       const stored = localStorage.getItem(STORAGE_KEYS.CLAIMS);
       if (stored) {
-        return JSON.parse(stored);
+        const parsed = JSON.parse(stored);
+        if (!Array.isArray(parsed)) return [];
+        const cleaned = (parsed as InsuranceClaimRecord[]).filter(c => !isLegacyDemoClaim(c));
+        if (cleaned.length !== parsed.length) {
+          localStorage.setItem(STORAGE_KEYS.CLAIMS, JSON.stringify(cleaned));
+        }
+        return cleaned;
       }
     } catch {
       // ignore
     }
-    this.saveClaims(INITIAL_CLAIMS);
-    return INITIAL_CLAIMS;
+    return [];
   },
 
   saveClaims(claims: InsuranceClaimRecord[]): void {
@@ -1762,21 +1567,40 @@ export const loanInsuranceService = {
 
       let finalRecords = localRecords;
       if (!recRes.error && Array.isArray(recRes.data)) {
-        if (recRes.data.length > 0) {
-          finalRecords = (recRes.data as Record<string, unknown>[]).map(mapRowToRecord);
-          localStorage.setItem(STORAGE_KEYS.RECORDS, JSON.stringify(finalRecords));
-        } else if (localRecords.length > 0) {
-          await syncRecordsToSupabase(localRecords);
+        const mapped = (recRes.data as Record<string, unknown>[]).map(mapRowToRecord);
+        const demoRecordIds = mapped.filter(isLegacyDemoInsuranceRecord).map(r => r.id);
+        finalRecords = mapped.filter(r => !isLegacyDemoInsuranceRecord(r));
+        localStorage.setItem(STORAGE_KEYS.RECORDS, JSON.stringify(finalRecords));
+
+        // Permanently purge legacy auto-seeded demo rows from Supabase if still present
+        if (demoRecordIds.length > 0 && supabase) {
+          void enqueueSupabaseWrite(async () => {
+            if (!supabase) return;
+            try {
+              await supabase.from('loan_insurance_records').delete().in('id', demoRecordIds);
+            } catch (err) {
+              console.warn('Supabase legacy demo insurance cleanup failed:', err);
+            }
+          });
         }
       }
 
       let finalClaims = localClaims;
       if (!clmRes.error && Array.isArray(clmRes.data)) {
-        if (clmRes.data.length > 0) {
-          finalClaims = (clmRes.data as Record<string, unknown>[]).map(mapRowToClaim);
-          localStorage.setItem(STORAGE_KEYS.CLAIMS, JSON.stringify(finalClaims));
-        } else if (localClaims.length > 0) {
-          await syncClaimsToSupabase(localClaims);
+        const mappedClaims = (clmRes.data as Record<string, unknown>[]).map(mapRowToClaim);
+        const demoClaimIds = mappedClaims.filter(isLegacyDemoClaim).map(c => c.id);
+        finalClaims = mappedClaims.filter(c => !isLegacyDemoClaim(c));
+        localStorage.setItem(STORAGE_KEYS.CLAIMS, JSON.stringify(finalClaims));
+
+        if (demoClaimIds.length > 0 && supabase) {
+          void enqueueSupabaseWrite(async () => {
+            if (!supabase) return;
+            try {
+              await supabase.from('insurance_claims').delete().in('id', demoClaimIds);
+            } catch (err) {
+              console.warn('Supabase legacy demo claim cleanup failed:', err);
+            }
+          });
         }
       }
 
