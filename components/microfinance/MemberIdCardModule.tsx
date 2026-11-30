@@ -397,6 +397,42 @@ export const MemberIdCardModule: React.FC<MemberIdCardModuleProps> = ({
   );
   const [showSettingsPanel, setShowSettingsPanel] = useState<boolean>(false);
   const [isSavingSettings, setIsSavingSettings] = useState<boolean>(false);
+  const [bulkCardsPerPage, setBulkCardsPerPage] = useState<1 | 2 | 4 | 6>(() => {
+    try {
+      const saved = Number(localStorage.getItem('saccos_mf_id_bulk_per_page'));
+      if (saved === 1 || saved === 2 || saved === 4 || saved === 6) return saved;
+    } catch {
+      // Ignore storage access errors
+    }
+    return 2;
+  });
+  const [printPaperEdge, setPrintPaperEdge] = useState<'left' | 'right'>(() => {
+    try {
+      const saved = localStorage.getItem('saccos_mf_id_print_edge');
+      if (saved === 'left' || saved === 'right') return saved;
+    } catch {
+      // Ignore storage access errors
+    }
+    return 'left';
+  });
+
+  const handleSelectBulkCardsPerPage = (count: 1 | 2 | 4 | 6) => {
+    setBulkCardsPerPage(count);
+    try {
+      localStorage.setItem('saccos_mf_id_bulk_per_page', String(count));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const handleSelectPrintPaperEdge = (edge: 'left' | 'right') => {
+    setPrintPaperEdge(edge);
+    try {
+      localStorage.setItem('saccos_mf_id_print_edge', edge);
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
 
   // Official Letterhead & Card Branding Settings
   const [regdNo, setRegdNo] = useState<string>(
@@ -1222,30 +1258,56 @@ export const MemberIdCardModule: React.FC<MemberIdCardModuleProps> = ({
     `;
   };
 
-  const handlePrintCards = (cardsToPrint: CardData[]) => {
+  const getEffectiveCardsPerA4 = (requestedCount: 1 | 2 | 4 | 6): number => {
+    const isVert = activeTemplate.orientation === 'vertical';
+    if (cardSide === 'both') {
+      return isVert ? Math.min(requestedCount, 3) : Math.min(requestedCount, 4);
+    }
+    return requestedCount;
+  };
+
+  const handlePrintCards = (cardsToPrint: CardData[], isSinglePrint = false) => {
     if (cardsToPrint.length === 0) {
       onToast('Please select at least one member to print.');
       return;
     }
 
     const isVert = activeTemplate.orientation === 'vertical';
-    const cardItemsHtml: string[] = [];
+    const requestedPerPage: 1 | 2 | 4 | 6 = isSinglePrint ? 1 : bulkCardsPerPage;
+    const perPage = getEffectiveCardsPerA4(requestedPerPage);
+    const maxCols =
+      cardSide === 'both'
+        ? 1
+        : perPage === 1
+          ? 1
+          : isVert && perPage === 6
+            ? 3
+            : 2;
 
-    cardsToPrint.forEach(card => {
-      if (cardSide === 'front') {
-        cardItemsHtml.push(`<div class="card-page"><div class="card-unit">${buildCardPrintHtml(card, 'front')}</div></div>`);
-      } else if (cardSide === 'back') {
-        cardItemsHtml.push(`<div class="card-page"><div class="card-unit">${buildCardPrintHtml(card, 'back')}</div></div>`);
-      } else {
-        cardItemsHtml.push(
-          `<div class="card-page"><div class="card-pair">${buildCardPrintHtml(card, 'front')}${buildCardPrintHtml(card, 'back')}</div></div>`
-        );
-      }
-    });
+    const pageBlocksHtml: string[] = [];
+    for (let i = 0; i < cardsToPrint.length; i += perPage) {
+      const pageCards = cardsToPrint.slice(i, i + perPage);
+      const colsForPage = Math.min(maxCols, pageCards.length);
+      const unitsHtml = pageCards
+        .map(card => {
+          if (cardSide === 'front') {
+            return `<div class="card-unit">${buildCardPrintHtml(card, 'front')}</div>`;
+          }
+          if (cardSide === 'back') {
+            return `<div class="card-unit">${buildCardPrintHtml(card, 'back')}</div>`;
+          }
+          return `<div class="card-pair">${buildCardPrintHtml(card, 'front')}${buildCardPrintHtml(card, 'back')}</div>`;
+        })
+        .join('\n');
 
-    const pairDirectionCss = isVert
-      ? 'display: flex; flex-direction: row; gap: 6mm; align-items: center; justify-content: center;'
-      : 'display: flex; flex-direction: column; gap: 6mm; align-items: center; justify-content: center;';
+      pageBlocksHtml.push(
+        `<div class="card-page" style="grid-template-columns: repeat(${colsForPage}, max-content);">${unitsHtml}</div>`
+      );
+    }
+
+    const edgeJustify = printPaperEdge === 'right' ? 'end' : 'start';
+    const pairDirectionCss =
+      'display: flex; flex-direction: row; gap: 4mm; align-items: flex-start; justify-content: flex-start;';
 
     const htmlDoc = `<!DOCTYPE html>
 <html lang="en">
@@ -1253,15 +1315,20 @@ export const MemberIdCardModule: React.FC<MemberIdCardModuleProps> = ({
   <meta charset="UTF-8" />
   <title>Member ID Cards - ${escapeHtml(orgName)}</title>
   <style>
-    @page { margin: 10mm; }
+    @page { size: A4 portrait; margin: 8mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
     body { margin: 0; padding: 0; font-family: 'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif; background: #ffffff; }
-    .print-sheet { display: block; }
+    .print-sheet { display: block; width: 100%; }
     .card-page {
-      display: flex;
-      justify-content: center;
-      align-items: flex-start;
-      padding: 2mm 0;
+      display: grid;
+      column-gap: 6mm;
+      row-gap: 6mm;
+      justify-content: ${edgeJustify};
+      justify-items: ${edgeJustify};
+      align-content: start;
+      align-items: start;
+      width: 100%;
+      padding: 1.5mm;
       break-inside: avoid;
       page-break-inside: avoid;
       break-after: page;
@@ -1277,7 +1344,7 @@ export const MemberIdCardModule: React.FC<MemberIdCardModuleProps> = ({
 </head>
 <body>
   <div class="print-sheet">
-    ${cardItemsHtml.join('\n')}
+    ${pageBlocksHtml.join('\n')}
   </div>
 </body>
 </html>`;
@@ -1862,7 +1929,10 @@ export const MemberIdCardModule: React.FC<MemberIdCardModuleProps> = ({
           <button
             type="button"
             onClick={() =>
-              handlePrintCards(mode === 'single' ? [singleDraft] : selectedBulkCards)
+              handlePrintCards(
+                mode === 'single' ? [singleDraft] : selectedBulkCards,
+                mode === 'single'
+              )
             }
             disabled={mode === 'bulk' && selectedBulkCards.length === 0}
             className="px-4 py-2 bg-[#1d4ed8] hover:bg-[#1e40af] disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 shadow-2xs transition-colors"
@@ -2479,7 +2549,7 @@ export const MemberIdCardModule: React.FC<MemberIdCardModuleProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => handlePrintCards([singleDraft])}
+                onClick={() => handlePrintCards([singleDraft], true)}
                 className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 transition-colors"
               >
                 <Printer className="w-3.5 h-3.5" />
@@ -2510,6 +2580,79 @@ export const MemberIdCardModule: React.FC<MemberIdCardModuleProps> = ({
       {/* ============================================================== */}
       {mode === 'bulk' && (
         <div className="space-y-4">
+          {/* A4 Bulk Print Layout Tick Selector & Paper Edge Alignment */}
+          <div className="bg-white rounded-2xl border border-slate-200 px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="text-xs font-extrabold text-slate-800 whitespace-nowrap">
+                A4 Paper Per Page:
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {([1, 2, 4, 6] as const).map(count => {
+                  const isTicked = bulkCardsPerPage === count;
+                  return (
+                    <button
+                      key={count}
+                      type="button"
+                      role="checkbox"
+                      aria-checked={isTicked}
+                      onClick={() => handleSelectBulkCardsPerPage(count)}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
+                        isTicked
+                          ? 'bg-blue-50 border-blue-600 text-blue-800 shadow-2xs'
+                          : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                      }`}
+                    >
+                      {isTicked ? (
+                        <CheckSquare className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                      ) : (
+                        <Square className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      )}
+                      <span>{count} {count === 1 ? 'Card' : 'Cards'}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-bold text-slate-600 whitespace-nowrap">
+                  Paper Side:
+                </span>
+                <div className="flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectPrintPaperEdge('left')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
+                      printPaperEdge === 'left'
+                        ? 'bg-slate-900 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Left Edge
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectPrintPaperEdge('right')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
+                      printPaperEdge === 'right'
+                        ? 'bg-slate-900 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Right Edge
+                  </button>
+                </div>
+              </div>
+
+              {selectedBulkCards.length > 0 && (
+                <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1 whitespace-nowrap font-mono tabular-nums">
+                  {Math.ceil(selectedBulkCards.length / getEffectiveCardsPerA4(bulkCardsPerPage))} A4 Page(s)
+                </span>
+              )}
+            </div>
+          </div>
+
           {/* Bulk Member Filter & Selection Table */}
           <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
             <div className="p-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -2708,25 +2851,53 @@ export const MemberIdCardModule: React.FC<MemberIdCardModuleProps> = ({
 
           {/* Bulk Live Preview Sheet */}
           <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 pb-3">
               <div>
                 <h3 className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
                   <FileCheck2 className="w-4 h-4 text-emerald-700" />
                   <span>Bulk Print Sheet Preview ({selectedBulkCards.length} Selected)</span>
                 </h3>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Format: {activeTemplate.name} · Prints 1 ID card per page with exact CR80 dimensions.
+                  Format: {activeTemplate.name} · Prints {getEffectiveCardsPerA4(bulkCardsPerPage)} ID {getEffectiveCardsPerA4(bulkCardsPerPage) === 1 ? 'card' : 'cards'} per A4 page from {printPaperEdge === 'right' ? 'Right Edge' : 'Left Edge'} (exact CR80 size).
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={selectedBulkCards.length === 0}
-                onClick={() => handlePrintCards(selectedBulkCards)}
-                className="px-4 py-2 bg-[#1d4ed8] hover:bg-[#1e40af] disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 transition-colors self-start sm:self-auto"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>Print All Selected ({selectedBulkCards.length})</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
+                <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-xl p-1">
+                  {([1, 2, 4, 6] as const).map(count => {
+                    const isTicked = bulkCardsPerPage === count;
+                    return (
+                      <button
+                        key={count}
+                        type="button"
+                        role="checkbox"
+                        aria-checked={isTicked}
+                        onClick={() => handleSelectBulkCardsPerPage(count)}
+                        className={`px-2 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
+                          isTicked
+                            ? 'bg-blue-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
+                        }`}
+                      >
+                        {isTicked ? (
+                          <CheckSquare className="w-3 h-3 shrink-0" />
+                        ) : (
+                          <Square className="w-3 h-3 opacity-60 shrink-0" />
+                        )}
+                        <span>{count}/A4</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  disabled={selectedBulkCards.length === 0}
+                  onClick={() => handlePrintCards(selectedBulkCards, false)}
+                  className="px-4 py-2 bg-[#1d4ed8] hover:bg-[#1e40af] disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print All Selected ({selectedBulkCards.length})</span>
+                </button>
+              </div>
             </div>
 
             {selectedBulkCards.length === 0 ? (

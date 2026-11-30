@@ -250,9 +250,15 @@ export const LoanInsuranceManagement: React.FC = () => {
     setReportFilter(nextFilter);
   };
 
-  // Maturity Alerts Period Filter (from image 4)
-  // 'all' | 'today' | 'tomorrow' | 'week' | 'month'
-  const [alertPeriod, setAlertPeriod] = useState<'all' | 'today' | 'tomorrow' | 'week' | 'month'>('all');
+  // Maturity Alerts Period Filter: 'today' | 'tomorrow' | 'week' | 'month' | 'all'
+  // Defaults to 'week', or auto-selects 'today' / 'tomorrow' if maturities exist on those days
+  const [alertPeriod, setAlertPeriod] = useState<'today' | 'tomorrow' | 'week' | 'month' | 'all'>('week');
+  const hasManualAlertPeriodRef = useRef(false);
+
+  const handleSelectAlertPeriod = (nextPeriod: 'today' | 'tomorrow' | 'week' | 'month' | 'all') => {
+    hasManualAlertPeriodRef.current = true;
+    setAlertPeriod(nextPeriod);
+  };
 
   // Dashboard Action Queue Switcher ('expired' | 'upcoming')
   const [dashboardAttentionTab, setDashboardAttentionTab] = useState<'expired' | 'upcoming'>('expired');
@@ -276,6 +282,7 @@ export const LoanInsuranceManagement: React.FC = () => {
       setActiveMenu('report');
     }
     if (period === 'today' || period === 'tomorrow' || period === 'week' || period === 'month' || period === 'all') {
+      hasManualAlertPeriodRef.current = true;
       setAlertPeriod(period);
     }
   }, [location.search, canViewInsAlerts, canViewInsClaims, canViewInsNotice, canViewInsDashboard, canViewInsUpload, canViewInsReport]);
@@ -1000,19 +1007,58 @@ export const LoanInsuranceManagement: React.FC = () => {
     });
   }, [records, searchQuery, reportFilter]);
 
-  // Filtered list for Maturity Alerts (matching Image 4)
+  // Smart default period for Maturity Alerts: Today (if due today) -> Tomorrow (if due tomorrow) -> Week
+  const smartDefaultAlertPeriod = useMemo<'today' | 'tomorrow' | 'week'>(() => {
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const toLocalYmd = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+    const todayDate = new Date();
+    const todayStr = toLocalYmd(todayDate);
+    const tomorrowDate = new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate() + 1);
+    const tomorrowStr = toLocalYmd(tomorrowDate);
+
+    let hasToday = false;
+    let hasTomorrow = false;
+
+    for (const r of records) {
+      if (!r.policyExpiryDate || r.recordKind === 'closed') continue;
+      const st = String(r.status || '').toLowerCase();
+      if (['closed', 'deactivated', 'rejected', 'settled', 'claimed'].includes(st)) continue;
+      const expiryStr = String(r.policyExpiryDate).trim().split('T')[0];
+      if (expiryStr === todayStr) {
+        hasToday = true;
+        break;
+      }
+      if (expiryStr === tomorrowStr) {
+        hasTomorrow = true;
+      }
+    }
+
+    if (hasToday) return 'today';
+    if (hasTomorrow) return 'tomorrow';
+    return 'week';
+  }, [records]);
+
+  useEffect(() => {
+    if (!hasManualAlertPeriodRef.current) {
+      setAlertPeriod(smartDefaultAlertPeriod);
+    }
+  }, [smartDefaultAlertPeriod]);
+
+  // Filtered list for Maturity Alerts
   const filteredAlertRecords = useMemo(() => {
-    const now = new Date();
-    const todayStr = now.toISOString().split('T')[0];
-    const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
-    const tomorrowStr = tomorrow.toISOString().split('T')[0];
-    const weekAhead = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-    const monthAhead = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const toLocalYmd = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+    const todayDate = new Date();
+    const todayStr = toLocalYmd(todayDate);
+    const tomorrowStr = toLocalYmd(new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate() + 1));
+    const weekAheadStr = toLocalYmd(new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate() + 7));
+    const monthAheadStr = toLocalYmd(new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate() + 30));
 
     return records.filter(r => {
-      if (!r.policyExpiryDate) return false;
-      const expiry = new Date(r.policyExpiryDate);
-      const expiryStr = r.policyExpiryDate;
+      if (!r.policyExpiryDate || r.recordKind === 'closed') return false;
+      const st = String(r.status || '').toLowerCase();
+      if (['closed', 'deactivated', 'rejected', 'settled', 'claimed'].includes(st)) return false;
+      const expiryStr = String(r.policyExpiryDate).trim().split('T')[0];
 
       if (alertPeriod === 'today') {
         return expiryStr === todayStr;
@@ -1021,12 +1067,12 @@ export const LoanInsuranceManagement: React.FC = () => {
         return expiryStr === tomorrowStr;
       }
       if (alertPeriod === 'week') {
-        return expiry >= now && expiry <= weekAhead;
+        return expiryStr >= todayStr && expiryStr <= weekAheadStr;
       }
       if (alertPeriod === 'month') {
-        return expiry >= now && expiry <= monthAhead;
+        return expiryStr >= todayStr && expiryStr <= monthAheadStr;
       }
-      return expiry <= monthAhead && expiry >= now; // 'all' default period
+      return expiryStr >= todayStr && expiryStr <= monthAheadStr; // 'all' upcoming maturities
     });
   }, [records, alertPeriod]);
 
@@ -2911,7 +2957,11 @@ export const LoanInsuranceManagement: React.FC = () => {
           {canViewInsAlerts && (
             <button
               type="button"
-              onClick={() => setActiveMenu('alerts')}
+              onClick={() => {
+                hasManualAlertPeriodRef.current = false;
+                setAlertPeriod(smartDefaultAlertPeriod);
+                setActiveMenu('alerts');
+              }}
               className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                 activeMenu === 'alerts'
                   ? 'bg-[#015e52] text-white shadow-xs'
@@ -4287,18 +4337,10 @@ export const LoanInsuranceManagement: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2">
-                {/* Period Pills Filter matching Image 4 */}
+                {/* Period Pills Filter: Today, Tomorrow, Week, Month, All */}
                 <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg text-xs font-bold text-slate-600">
                   <button
-                    onClick={() => setAlertPeriod('all')}
-                    className={`px-3 py-1 rounded-md transition-all cursor-pointer ${
-                      alertPeriod === 'all' ? 'bg-white text-blue-700 shadow-xs' : 'hover:text-slate-900'
-                    }`}
-                  >
-                    All
-                  </button>
-                  <button
-                    onClick={() => setAlertPeriod('today')}
+                    onClick={() => handleSelectAlertPeriod('today')}
                     className={`px-3 py-1 rounded-md transition-all cursor-pointer ${
                       alertPeriod === 'today' ? 'bg-white text-blue-700 shadow-xs' : 'hover:text-slate-900'
                     }`}
@@ -4306,7 +4348,7 @@ export const LoanInsuranceManagement: React.FC = () => {
                     Today
                   </button>
                   <button
-                    onClick={() => setAlertPeriod('tomorrow')}
+                    onClick={() => handleSelectAlertPeriod('tomorrow')}
                     className={`px-3 py-1 rounded-md transition-all cursor-pointer ${
                       alertPeriod === 'tomorrow' ? 'bg-white text-blue-700 shadow-xs' : 'hover:text-slate-900'
                     }`}
@@ -4314,7 +4356,7 @@ export const LoanInsuranceManagement: React.FC = () => {
                     Tomorrow
                   </button>
                   <button
-                    onClick={() => setAlertPeriod('week')}
+                    onClick={() => handleSelectAlertPeriod('week')}
                     className={`px-3 py-1 rounded-md transition-all cursor-pointer ${
                       alertPeriod === 'week' ? 'bg-white text-blue-700 shadow-xs' : 'hover:text-slate-900'
                     }`}
@@ -4322,12 +4364,20 @@ export const LoanInsuranceManagement: React.FC = () => {
                     Week
                   </button>
                   <button
-                    onClick={() => setAlertPeriod('month')}
+                    onClick={() => handleSelectAlertPeriod('month')}
                     className={`px-3 py-1 rounded-md transition-all cursor-pointer ${
                       alertPeriod === 'month' ? 'bg-white text-blue-700 shadow-xs' : 'hover:text-slate-900'
                     }`}
                   >
                     Month
+                  </button>
+                  <button
+                    onClick={() => handleSelectAlertPeriod('all')}
+                    className={`px-3 py-1 rounded-md transition-all cursor-pointer ${
+                      alertPeriod === 'all' ? 'bg-white text-blue-700 shadow-xs' : 'hover:text-slate-900'
+                    }`}
+                  >
+                    All
                   </button>
                 </div>
               </div>
