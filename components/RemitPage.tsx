@@ -75,6 +75,8 @@ export const RemitPage: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [isPasswordOnlyModalOpen, setIsPasswordOnlyModalOpen] = useState<boolean>(false);
   const [editingCompany, setEditingCompany] = useState<RemittanceCompany | null>(null);
+  const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<RemittanceCompany | null>(null);
+  const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
 
   const handleManualSyncToSupabase = async () => {
@@ -573,21 +575,96 @@ export const RemitPage: React.FC = () => {
     loadCompanies();
   };
 
-  const handleDelete = async (comp: RemittanceCompany) => {
+  const handleDelete = (comp: RemittanceCompany) => {
     if (!isSuperAdmin) {
       setToastMessage('Only Super Admin can delete remittance partners.');
       setTimeout(() => setToastMessage(null), 2500);
       return;
     }
-    if (window.confirm(`Delete "${comp.name}" login record for ${getBranchLabel(comp.branchId)}?`)) {
-      const res = await storageService.deleteRemittanceCompany(comp.id);
+    setDeleteConfirmTarget(comp);
+  };
+
+  const confirmDeleteRemit = async () => {
+    const comp = deleteConfirmTarget;
+    if (!comp || !isSuperAdmin || isDeleting) return;
+
+    setIsDeleting(true);
+    try {
+      const targetKey = comp.name.trim().toLowerCase();
+      const targetBranch = (isSuperAdmin ? selectedBranchFilter : loggedInBranchId).toLowerCase();
+
+      let recordsToDelete: RemittanceCompany[] = [];
+      let replacementRecords: RemittanceCompany[] = [];
+
+      if (targetBranch === 'all') {
+        // In "All Branches" view, delete ALL branch records belonging to this remittance company
+        recordsToDelete = companies.filter(
+          c => c.id === comp.id || c.name.trim().toLowerCase() === targetKey
+        );
+      } else {
+        // In a specific branch view, delete matching records for that branch;
+        // if a legacy branchId === 'all' record exists, remove it and preserve remaining other branches.
+        const matchingForCompany = companies.filter(
+          c => c.id === comp.id || c.name.trim().toLowerCase() === targetKey
+        );
+        const exactBranchRecs = matchingForCompany.filter(c => {
+          const recBranch = (!c.branchId || c.branchId === 'headoffice' || c.branchId === 'head_office')
+            ? 'main'
+            : c.branchId.toLowerCase();
+          return recBranch === targetBranch;
+        });
+        const sharedAllRecs = matchingForCompany.filter(c => (c.branchId || '').toLowerCase() === 'all');
+
+        recordsToDelete = [...exactBranchRecs, ...sharedAllRecs];
+        if (recordsToDelete.length === 0) {
+          recordsToDelete = [comp];
+        }
+
+        if (sharedAllRecs.length > 0) {
+          const templateRec = sharedAllRecs[0];
+          const existingOtherBranches = new Set(
+            matchingForCompany
+              .map(c => (!c.branchId || c.branchId === 'headoffice' || c.branchId === 'head_office' ? 'main' : c.branchId.toLowerCase()))
+              .filter(b => b !== 'all' && b !== targetBranch)
+          );
+          const otherBranches = availableBranches
+            .map(b => b.id.toLowerCase())
+            .filter(bId => bId !== targetBranch && !existingOtherBranches.has(bId));
+
+          replacementRecords = otherBranches.map(bId => ({
+            ...templateRec,
+            id: `remit_${bId}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+            branchId: bId,
+            updatedAt: Date.now()
+          }));
+        }
+      }
+
+      const uniqueIdsToDelete = Array.from(new Set(recordsToDelete.map(r => r.id)));
+      const deleteIdSet = new Set(uniqueIdsToDelete);
+
+      // Optimistically update UI immediately
+      setCompanies(prev => [
+        ...prev.filter(c => !deleteIdSet.has(c.id)),
+        ...replacementRecords
+      ]);
+
+      for (const rep of replacementRecords) {
+        await storageService.saveRemittanceCompany(rep);
+      }
+
+      const res = await storageService.deleteRemittanceCompanies(uniqueIdsToDelete);
+
+      setDeleteConfirmTarget(null);
       if (res.supabaseSynced) {
-        setToastMessage(`Deleted "${comp.name}" from Supabase & local!`);
+        setToastMessage(`Deleted "${comp.name}" permanently!`);
       } else {
         setToastMessage(`Deleted locally! Supabase note: ${res.error || 'Offline'}`);
       }
       setTimeout(() => setToastMessage(null), 3500);
-      loadCompanies();
+      await loadCompanies(true);
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -1671,6 +1748,54 @@ export const RemitPage: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deleteConfirmTarget && (
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs z-[9100] flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div className="bg-white w-full max-w-sm rounded-2xl border border-slate-200 shadow-xl overflow-hidden animate-in zoom-in-95 duration-150">
+            <div className="px-5 py-3.5 border-b border-slate-100 bg-rose-600 text-white flex items-center justify-between">
+              <div className="flex items-center space-x-2">
+                <Trash2 size={15} />
+                <h3 className="text-xs font-black uppercase tracking-wider">Delete Remittance</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isDeleting && setDeleteConfirmTarget(null)}
+                className="p-1 rounded-md text-rose-100 hover:text-white transition-all cursor-pointer"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <p className="text-xs text-slate-700 leading-relaxed">
+                Are you sure you want to permanently delete{' '}
+                <span className="font-bold text-slate-900">"{deleteConfirmTarget.name}"</span>{' '}
+                {selectedBranchFilter === 'all'
+                  ? 'across all branches?'
+                  : `for ${getBranchLabel(selectedBranchFilter)}?`}
+              </p>
+              <div className="flex items-center justify-end space-x-2">
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={() => setDeleteConfirmTarget(null)}
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-bold text-slate-600 hover:bg-slate-100 transition-all cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={confirmDeleteRemit}
+                  className="px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-black uppercase tracking-wider transition-all cursor-pointer shadow-xs disabled:opacity-50"
+                >
+                  {isDeleting ? 'Deleting...' : 'Delete'}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

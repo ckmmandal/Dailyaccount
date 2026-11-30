@@ -7877,180 +7877,52 @@ export const supabaseService = {
     }
   },
 
-  // Remittance Company Directory & Credentials Vault
+  // Remittance Company Directory & Credentials Vault (never auto-seeds default/demo rows)
   async getRemittanceCompanies(branchId?: string): Promise<RemittanceCompany[]> {
-    const DEFAULT_REMIT_COMPANIES: RemittanceCompany[] = [
-      {
-        id: 'remit_city',
-        name: 'City Express Money Transfer',
-        code: 'CTX-109',
-        displayOrder: 1,
-        hasPin: true,
-        txnPin: '',
-        accessId: 'CTX-ACC-552',
-        username: '',
-        password: '',
-        contactPhone: '01-4431900',
-        contactEmail: 'info@ctxpress.com',
-        branchId: 'all',
-        status: 'Active',
-        lastPasswordChanged: ''
-      },
-      {
-        id: 'remit_esewa',
-        name: 'Esewa Money Transfer',
-        code: 'EMT-881',
-        displayOrder: 2,
-        hasPin: true,
-        txnPin: '',
-        accessId: 'EMT-ACC-410',
-        username: '',
-        password: '',
-        contactPhone: '1660-01-02121',
-        contactEmail: 'care@esewamoneytransfer.com',
-        branchId: 'all',
-        status: 'Active',
-        lastPasswordChanged: ''
-      },
-      {
-        id: 'remit_himal',
-        name: 'Himal Remit (HBL)',
-        code: 'HML-330',
-        displayOrder: 3,
-        hasPin: true,
-        txnPin: '',
-        accessId: 'HML-BRANCH-12',
-        username: '',
-        password: '',
-        contactPhone: '01-4227749',
-        contactEmail: 'himalremit@hbl.com.np',
-        branchId: 'all',
-        status: 'Active',
-        lastPasswordChanged: ''
-      },
-      {
-        id: 'remit_ime',
-        name: 'IME Remit (IME Pay)',
-        code: 'IME-702',
-        displayOrder: 4,
-        hasPin: true,
-        txnPin: '',
-        accessId: 'IME-RAT-884',
-        username: '',
-        password: '',
-        contactPhone: '01-4430600',
-        contactEmail: 'support@imeremit.com.np',
-        branchId: 'all',
-        status: 'Active',
-        lastPasswordChanged: ''
-      },
-      {
-        id: 'remit_muktinath',
-        name: 'Muktinath Remit',
-        code: 'MNR-204',
-        displayOrder: 5,
-        hasPin: true,
-        txnPin: '',
-        accessId: 'MNB-REMIT-055',
-        username: '',
-        password: '',
-        contactPhone: '01-4437368',
-        contactEmail: 'remit@muktinathbank.com.np',
-        branchId: 'all',
-        status: 'Active',
-        lastPasswordChanged: ''
-      },
-      {
-        id: 'remit_prabhu',
-        name: 'Prabhu Remit',
-        code: 'PRB-01',
-        displayOrder: 6,
-        hasPin: true,
-        txnPin: '',
-        accessId: 'PRABHU-HO-101',
-        username: '',
-        password: '',
-        contactPhone: '01-4788500',
-        contactEmail: 'remit@prabhubank.com',
-        branchId: 'all',
-        status: 'Active',
-        lastPasswordChanged: ''
-      },
-      {
-        id: 'remit_surya',
-        name: 'Surya Remit',
-        code: 'SRY-99',
-        displayOrder: 7,
-        hasPin: false,
-        accessId: 'SRY-RAT-201',
-        username: '',
-        password: '',
-        contactPhone: '01-4221122',
-        contactEmail: 'support@suryaremit.com',
-        branchId: 'all',
-        status: 'Active',
-        lastPasswordChanged: ''
-      },
-      {
-        id: 'remit_western_union',
-        name: 'Western Union',
-        code: 'WU-NP-04',
-        displayOrder: 8,
-        hasPin: true,
-        txnPin: '',
-        accessId: 'WU-TERM-901',
-        username: '',
-        password: '',
-        contactPhone: '1660-01-44444',
-        contactEmail: 'nepalcare@westernunion.com',
-        branchId: 'all',
-        status: 'Active',
-        lastPasswordChanged: ''
-      }
-    ];
-
     try {
       let list = getLocalDB<RemittanceCompany[]>('remittance_companies', []);
-      if (!list || list.length === 0) {
-        list = DEFAULT_REMIT_COMPANIES;
-        saveLocalDB('remittance_companies', list);
+      if (!Array.isArray(list)) {
+        list = [];
       }
       try {
-        const timeoutPromise = new Promise<{ data: null; error: Error }>((_, reject) => 
-          setTimeout(() => reject(new Error('timeout')), 2000)
+        const timeoutPromise = new Promise<{ data: null; error: Error }>((_, reject) =>
+          setTimeout(() => reject(new Error('timeout')), 6000)
         );
         const fetchPromise = supabase.from('remittance_companies').select('*');
-        const res: any = await Promise.race([fetchPromise, timeoutPromise]);
+        const res = (await Promise.race([fetchPromise, timeoutPromise])) as {
+          data: Record<string, unknown>[] | null;
+          error: { message?: string } | null;
+        };
         const data = res?.data;
         const error = res?.error;
 
-        if (!error && Array.isArray(data) && data.length > 0) {
-          const mapped: RemittanceCompany[] = data.map((d: any) => ({
-            id: d.id,
-            name: d.name,
-            logoUrl: d.logo_url || d.logoUrl,
-            code: d.code,
-            displayOrder: d.display_order !== undefined ? d.display_order : d.displayOrder,
-            hasPin: d.has_pin !== undefined ? d.has_pin : (d.hasPin !== undefined ? d.hasPin : !!d.txn_pin || !!d.txnPin),
-            accessId: d.access_id || d.accessId || '',
-            username: d.username,
-            password: d.password,
-            txnPin: d.txn_pin || d.txnPin,
-            portalUrl: d.portal_url || d.portalUrl,
-            status: d.status || 'Active',
-            contactPhone: d.contact_phone || d.contactPhone,
-            contactEmail: d.contact_email || d.contactEmail,
-            branchId: d.branch_id || d.branchId || 'main',
-            notes: d.notes,
-            lastPasswordChanged: d.last_password_changed || d.lastPasswordChanged,
-            createdAt: d.created_at ? new Date(d.created_at).getTime() : Date.now(),
-            updatedAt: d.updated_at ? new Date(d.updated_at).getTime() : Date.now()
+        if (!error && Array.isArray(data)) {
+          const mapped: RemittanceCompany[] = data.map((d) => ({
+            id: String(d.id ?? ''),
+            name: String(d.name ?? ''),
+            logoUrl: (d.logo_url || d.logoUrl) ? String(d.logo_url || d.logoUrl) : undefined,
+            code: d.code ? String(d.code) : undefined,
+            displayOrder: d.display_order !== undefined ? Number(d.display_order) : (d.displayOrder !== undefined ? Number(d.displayOrder) : undefined),
+            hasPin: d.has_pin !== undefined ? Boolean(d.has_pin) : (d.hasPin !== undefined ? Boolean(d.hasPin) : Boolean(d.txn_pin || d.txnPin)),
+            accessId: String(d.access_id || d.accessId || ''),
+            username: d.username ? String(d.username) : '',
+            password: d.password ? String(d.password) : '',
+            txnPin: (d.txn_pin || d.txnPin) ? String(d.txn_pin || d.txnPin) : undefined,
+            portalUrl: (d.portal_url || d.portalUrl) ? String(d.portal_url || d.portalUrl) : undefined,
+            status: (d.status as RemittanceCompany['status']) || 'Active',
+            contactPhone: (d.contact_phone || d.contactPhone) ? String(d.contact_phone || d.contactPhone) : undefined,
+            contactEmail: (d.contact_email || d.contactEmail) ? String(d.contact_email || d.contactEmail) : undefined,
+            branchId: String(d.branch_id || d.branchId || 'main'),
+            notes: d.notes ? String(d.notes) : undefined,
+            lastPasswordChanged: (d.last_password_changed || d.lastPasswordChanged) ? String(d.last_password_changed || d.lastPasswordChanged) : undefined,
+            createdAt: d.created_at ? new Date(String(d.created_at)).getTime() : Date.now(),
+            updatedAt: d.updated_at ? new Date(String(d.updated_at)).getTime() : Date.now()
           }));
           list = mapped;
           saveLocalDB('remittance_companies', list);
         }
-      } catch (e) {
-        // use local
+      } catch (_e) {
+        // Offline / timeout fallback: keep current local cache (never re-seed defaults)
       }
 
       // Sort by internal S.N. (displayOrder)
@@ -8132,26 +8004,36 @@ export const supabaseService = {
       }
 
       return { success: true, supabaseSynced, error: syncError };
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const errObj = err as { message?: string };
       console.warn('saveRemittanceCompany error:', err);
       return { success: false, supabaseSynced: false, error: errObj?.message || String(err) };
     }
   },
 
   async deleteRemittanceCompany(id: string): Promise<{ success: boolean; supabaseSynced: boolean; error?: string }> {
+    return this.deleteRemittanceCompanies([id]);
+  },
+
+  async deleteRemittanceCompanies(ids: string[]): Promise<{ success: boolean; supabaseSynced: boolean; error?: string }> {
+    const cleanIds = Array.from(new Set(ids.filter(Boolean)));
+    if (cleanIds.length === 0) {
+      return { success: true, supabaseSynced: true };
+    }
     try {
+      const idSet = new Set(cleanIds);
       const list = getLocalDB<RemittanceCompany[]>('remittance_companies', []);
-      const updated = list.filter(c => c.id !== id);
+      const updated = list.filter(c => !idSet.has(c.id));
       saveLocalDB('remittance_companies', updated);
 
       let supabaseSynced = false;
       let syncError: string | undefined;
 
       try {
-        const { error } = await supabase.from('remittance_companies').delete().eq('id', id);
+        const { error } = await supabase.from('remittance_companies').delete().in('id', cleanIds);
         if (error) {
           syncError = error.message;
-          console.warn('Supabase deleteRemittanceCompany error:', error.message);
+          console.warn('Supabase deleteRemittanceCompanies error:', error.message);
         } else {
           supabaseSynced = true;
         }
@@ -8167,8 +8049,9 @@ export const supabaseService = {
       }
 
       return { success: true, supabaseSynced, error: syncError };
-    } catch (err: any) {
-      console.warn('deleteRemittanceCompany error:', err);
+    } catch (err: unknown) {
+      const errObj = err as { message?: string };
+      console.warn('deleteRemittanceCompanies error:', err);
       return { success: false, supabaseSynced: false, error: errObj?.message || String(err) };
     }
   },
@@ -8211,7 +8094,8 @@ export const supabaseService = {
       }
 
       return { success: true, count: rows.length };
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const errObj = err as { message?: string };
       console.error('syncAllRemittanceToSupabase exception:', err);
       return { success: false, count: 0, error: errObj?.message || String(err) };
     }

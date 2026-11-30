@@ -54,6 +54,10 @@ export const storageService = {
     assertDayNotEnded();
     return supabaseService.deleteRemittanceCompany(id);
   },
+  deleteRemittanceCompanies: async (ids: string[]): Promise<{ success: boolean; supabaseSynced: boolean; error?: string }> => {
+    assertDayNotEnded();
+    return supabaseService.deleteRemittanceCompanies(ids);
+  },
   syncAllRemittanceToSupabase: async (): Promise<{ success: boolean; count: number; error?: string }> => {
     return supabaseService.syncAllRemittanceToSupabase();
   },
