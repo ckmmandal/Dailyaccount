@@ -1,0 +1,6 @@
+# Exclude Node.js server build artifacts and local AI Studio media attachments from Cloudflare static assets
+server.cjs
+server.cjs.map
+assets/aistudio
+assets/aistudio/**
+_redirects
