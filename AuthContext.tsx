@@ -57,28 +57,115 @@ export const DEFAULT_SETTINGS: SystemSettings = {
   autoLogoutMinutes: 30
 };
 
-export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const sanitizeUserForClient = (u: User): User => {
-    const rest = { ...u };
-    delete rest.password;
-    return rest;
+const SUPERADMIN_BRANCH_OVERRIDE_KEY = 'ZEN_SUPERADMIN_SWITCHED_BRANCH';
+
+const sanitizeUserForClient = (u: User): User => {
+  const rest = { ...u };
+  delete rest.password;
+  return rest;
+};
+
+const getCachedRolesList = (): Role[] => {
+  try {
+    const saved = localStorage.getItem('saccos_db_roles');
+    const parsed = saved ? JSON.parse(saved) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const isSuperAdminAccount = (u: User | null, roleList?: Role[]): boolean => {
+  if (!u) return false;
+  if (
+    String(u.username || '').trim().toLowerCase() === 'admin' ||
+    String(u.roleId || '') === '1' ||
+    Boolean((u as User & { isSuperAdmin?: boolean }).isSuperAdmin)
+  ) {
+    return true;
+  }
+  const list = Array.isArray(roleList) && roleList.length > 0 ? roleList : getCachedRolesList();
+  const matchedRole = list.find(
+    r =>
+      r &&
+      (r.id === u.roleId ||
+        String(r.id) === String(u.roleId) ||
+        (r.name && u.role && r.name.toLowerCase() === u.role.toLowerCase()))
+  );
+  return Boolean(
+    matchedRole?.name?.toLowerCase().includes('super') ||
+      (matchedRole as (Role & { isSuperAdmin?: boolean }) | undefined)?.isSuperAdmin
+  );
+};
+
+const readSuperAdminBranchOverride = (u: User | null, roleList?: Role[]): string | null => {
+  if (!u || !isSuperAdminAccount(u, roleList)) return null;
+  try {
+    const raw = localStorage.getItem(SUPERADMIN_BRANCH_OVERRIDE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { userId?: string; username?: string; branchId?: string } | null;
+    const branchId = typeof parsed?.branchId === 'string' ? parsed.branchId.trim() : '';
+    if (!branchId) return null;
+    const sameUser =
+      (parsed?.userId && u.id && String(parsed.userId) === String(u.id)) ||
+      (parsed?.username &&
+        u.username &&
+        String(parsed.username).trim().toLowerCase() === String(u.username).trim().toLowerCase());
+    return sameUser ? branchId : null;
+  } catch {
+    return null;
+  }
+};
+
+const writeSuperAdminBranchOverride = (u: User, branchId: string): void => {
+  try {
+    localStorage.setItem(
+      SUPERADMIN_BRANCH_OVERRIDE_KEY,
+      JSON.stringify({
+        userId: u.id || '',
+        username: u.username || '',
+        branchId: branchId.trim()
+      })
+    );
+  } catch {
+    // Ignore storage errors
+  }
+};
+
+const clearSuperAdminBranchOverride = (): void => {
+  try {
+    localStorage.removeItem(SUPERADMIN_BRANCH_OVERRIDE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+};
+
+const applySuperAdminBranchOverride = (u: User, roleList?: Role[]): User => {
+  const overrideBranchId = readSuperAdminBranchOverride(u, roleList);
+  if (!overrideBranchId) return u;
+  if (u.branchId === overrideBranchId) return u;
+  return {
+    ...u,
+    branchId: overrideBranchId
   };
+};
+
+export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 
   const [user, setUser] = useState<User | null>(() => {
     try {
       const saved = localStorage.getItem('ZEN_AUTH_USER');
       if (!saved) return null;
       const parsed = JSON.parse(saved) as User;
-      if (parsed && 'password' in parsed) {
-        const clean = sanitizeUserForClient(parsed);
+      const hydrated = applySuperAdminBranchOverride(sanitizeUserForClient(parsed));
+      if (parsed && ('password' in parsed || hydrated.branchId !== parsed.branchId)) {
         try {
-          localStorage.setItem('ZEN_AUTH_USER', JSON.stringify(clean));
+          localStorage.setItem('ZEN_AUTH_USER', JSON.stringify(hydrated));
         } catch {
           // Ignore storage errors
         }
-        return clean;
       }
-      return parsed;
+      return hydrated;
     } catch (e) {
       console.error("Failed to parse user from storage", e);
       return null;
@@ -245,7 +332,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             )
             .catch(() => null));
 
-        const updatedUser: User = remoteUser
+        const resolvedRoles = Array.isArray(r) && r.length > 0 ? r : roles;
+        const baseUpdatedUser: User = remoteUser
           ? {
               ...activeUser,
               ...remoteUser,
@@ -253,8 +341,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               profilePhoto: remoteUser.profilePhoto || activeUser.profilePhoto
             }
           : { ...activeUser };
-        let needsUpdate = Boolean(remoteUser);
-        const userIsSuper = updatedUser.username === 'admin' || updatedUser.roleId === '1';
+        const updatedUser: User = applySuperAdminBranchOverride(
+          sanitizeUserForClient(baseUpdatedUser),
+          resolvedRoles
+        );
+        let needsUpdate = Boolean(remoteUser) || updatedUser.branchId !== activeUser.branchId;
+        const userIsSuper = isSuperAdminAccount(updatedUser, resolvedRoles);
 
         if (!userIsSuper && !updatedUser.branchId) {
           const linkedEmp = (emps || []).find(e => {
@@ -309,7 +401,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           } else if (resp.ok) {
             const payload = await resp.json().catch(() => null);
             if (payload && payload.user) {
-              const serverUser = sanitizeUserForClient(payload.user as User);
+              const serverUser = applySuperAdminBranchOverride(
+                sanitizeUserForClient(payload.user as User)
+              );
               userRef.current = serverUser;
               setUser(serverUser);
               safePersistAuthUser(serverUser);
@@ -325,6 +419,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const login = (u: User) => {
+    clearSuperAdminBranchOverride();
     // Normalizing user branchId on login and stripping password from client state
     const rawBranch = (u as User & { branch_id?: string }).branch_id;
     const finalUser: User = sanitizeUserForClient({
@@ -361,6 +456,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     userRef.current = null;
     setUser(null);
     safePersistAuthUser(null);
+    clearSuperAdminBranchOverride();
     try {
       localStorage.removeItem('ZEN_ACTIVE_BRANCH_ID');
     } catch {
@@ -369,19 +465,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const switchBranch = (target: string | Branch) => {
-    if (!user) return;
-    const targetId = typeof target === 'string' ? target : target.id;
+    const activeUser = userRef.current || user;
+    if (!activeUser) return;
+    const targetId = (typeof target === 'string' ? target : target.id).trim();
     const targetName = typeof target === 'string' ? target : target.name;
     void supabaseService.saveLog(
-      user.id || user.username || 'admin',
+      activeUser.id || activeUser.username || 'admin',
       'SWITCH_BRANCH',
       `Switched active branch workspace to ${targetName} (${targetId})`,
       targetId
     ).catch(() => {});
     const updatedUser: User = {
-      ...user,
+      ...activeUser,
       branchId: targetId
     };
+    writeSuperAdminBranchOverride(updatedUser, targetId);
     userRef.current = updatedUser;
     setUser(updatedUser);
     safePersistAuthUser(updatedUser);
@@ -391,7 +489,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Ignore storage errors
     }
     window.dispatchEvent(new CustomEvent('branchSwitched', { detail: { branchId: targetId } }));
-    
+
     // Automatically refresh the page to reload all branch data cleanly
     setTimeout(() => {
       window.location.reload();
@@ -496,12 +594,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           .catch(() => null));
 
       if (fresh) {
-        const merged: User = sanitizeUserForClient({
-          ...target,
-          ...fresh,
-          permissions: Array.isArray(fresh.permissions) ? fresh.permissions : [],
-          profilePhoto: fresh.profilePhoto || target.profilePhoto
-        });
+        const merged: User = applySuperAdminBranchOverride(
+          sanitizeUserForClient({
+            ...target,
+            ...fresh,
+            permissions: Array.isArray(fresh.permissions) ? fresh.permissions : [],
+            profilePhoto: fresh.profilePhoto || target.profilePhoto
+          })
+        );
         // Avoid replacing if user logged out while request was in flight
         if (!userRef.current || userRef.current.username !== target.username) return;
         userRef.current = merged;
