@@ -435,11 +435,9 @@ export const MicroFinanceManagement: React.FC = () => {
 
   // Branch Scope:
   // - Super Admin: sees ALL branches by default (with branch filter dropdown)
-  // - Designated User (granted 'All Branches' or 'Selected Branches' in Admin Center -> User Management):
-  //   sees their designated branches across all Micro-Finance sub-menus (with branch filter dropdown)
+  // - Designated User (granted 'All Branches' or 'Selected Branches' in Admin Center):
+  //   defaults strictly to THEIR OWN logged-in branch on load, with optional dropdown to switch to other assigned branches
   // - Standard User (default): strictly sees ONLY their logged-in branch across all Micro-Finance sub-menus
-  const [superAdminBranchFilter, setSuperAdminBranchFilter] = useState<string>('ALL');
-
   const loggedInBranchObj = useMemo(() => {
     return (
       findMatchingBranch(branch?.id || branch?.name || user?.branchId, availableBranches) ||
@@ -477,6 +475,47 @@ export const MicroFinanceManagement: React.FC = () => {
     return loggedInBranchObj ? [loggedInBranchObj] : availableBranches.slice(0, 1);
   }, [hasAllBranchesAccess, userMfBranchAccess, availableBranches, loggedInBranchObj]);
 
+  const defaultOwnBranchOptionId = useMemo(() => {
+    const matchedOwn = selectableBranches.find(
+      b => resolveCanonicalBranchKey(b.id, availableBranches) === loggedInBranchKey
+    );
+    return matchedOwn?.id || loggedInBranchObj?.id || selectableBranches[0]?.id || 'ALL';
+  }, [selectableBranches, availableBranches, loggedInBranchKey, loggedInBranchObj]);
+
+  const hasManuallyPickedBranchRef = useRef(false);
+  const [superAdminBranchFilter, setSuperAdminBranchFilter] = useState<string>(() =>
+    isSuperAdmin ? 'ALL' : defaultOwnBranchOptionId
+  );
+
+  // Reset manual branch pick whenever logged-in user or their active branch changes
+  useEffect(() => {
+    hasManuallyPickedBranchRef.current = false;
+    if (isSuperAdmin) {
+      setSuperAdminBranchFilter('ALL');
+    }
+  }, [user?.id, loggedInBranchKey, isSuperAdmin]);
+
+  // Keep non-Super-Admin default aligned with their own branch once branches load,
+  // and guard against revoked branch permissions
+  useEffect(() => {
+    if (isSuperAdmin) return;
+    if (!hasManuallyPickedBranchRef.current) {
+      if (superAdminBranchFilter !== defaultOwnBranchOptionId) {
+        setSuperAdminBranchFilter(defaultOwnBranchOptionId);
+      }
+      return;
+    }
+    if (superAdminBranchFilter === 'ALL') return;
+    const targetKey = resolveCanonicalBranchKey(superAdminBranchFilter, availableBranches);
+    const stillAllowed = selectableBranches.some(
+      b => resolveCanonicalBranchKey(b.id, availableBranches) === targetKey
+    );
+    if (!stillAllowed) {
+      hasManuallyPickedBranchRef.current = false;
+      setSuperAdminBranchFilter(defaultOwnBranchOptionId);
+    }
+  }, [isSuperAdmin, superAdminBranchFilter, defaultOwnBranchOptionId, selectableBranches, availableBranches]);
+
   const effectiveBranchKeys = useMemo(() => {
     if (hasAllBranchesAccess) {
       if (!superAdminBranchFilter || superAdminBranchFilter === 'ALL') return [];
@@ -491,7 +530,7 @@ export const MicroFinanceManagement: React.FC = () => {
       if (single && userMfBranchAccess.allowedBranchKeys.includes(single)) {
         return [single];
       }
-      return userMfBranchAccess.allowedBranchKeys;
+      return loggedInBranchKey ? [loggedInBranchKey] : userMfBranchAccess.allowedBranchKeys;
     }
     return loggedInBranchKey ? [loggedInBranchKey] : [];
   }, [hasAllBranchesAccess, userMfBranchAccess, superAdminBranchFilter, loggedInBranchKey, availableBranches]);
@@ -4812,6 +4851,7 @@ export const MicroFinanceManagement: React.FC = () => {
                 <select
                   value={superAdminBranchFilter}
                   onChange={e => {
+                    hasManuallyPickedBranchRef.current = true;
                     setSuperAdminBranchFilter(e.target.value);
                     clearAllSubMenuSearchFilters();
                     setReportCenterId('');
@@ -4822,12 +4862,23 @@ export const MicroFinanceManagement: React.FC = () => {
                   aria-label="Filter Micro-Finance by Branch"
                   className="bg-transparent text-[11px] font-bold text-slate-700 focus:outline-hidden cursor-pointer pr-1"
                 >
-                  <option value="ALL">
-                    {hasAllBranchesAccess ? 'All Branches' : `All Assigned (${selectableBranches.length})`}
-                  </option>
-                  {selectableBranches.map(b => (
-                    <option key={b.id} value={b.id}>{b.name}</option>
-                  ))}
+                  {isSuperAdmin ? (
+                    <>
+                      <option value="ALL">All Branches</option>
+                      {selectableBranches.map(b => (
+                        <option key={b.id} value={b.id}>{b.name}</option>
+                      ))}
+                    </>
+                  ) : (
+                    <>
+                      {selectableBranches.map(b => (
+                        <option key={b.id} value={b.id}>{b.name}</option>
+                      ))}
+                      <option value="ALL">
+                        {hasAllBranchesAccess ? 'All Branches' : `All Assigned (${selectableBranches.length})`}
+                      </option>
+                    </>
+                  )}
                 </select>
               </div>
             ) : (

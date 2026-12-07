@@ -18,8 +18,9 @@ import { getAuthHeaders } from '../services/authToken';
 import { isDayEndedForBranch, getDayEndedBlockMessage, useDayEndLock } from '../utils/dayEndLock';
 import { DayEndFieldset } from './DayEndFieldset';
 import {
-  UserMfBranchAccessMode,
+  UserMfBranchOverrideMode,
   UserInsBranchOverrideMode,
+  parseUserMfOverride,
   parseUserMfBranchAccess,
   applyUserMfBranchAccessToPermissions,
   getMfBranchAccessSummary,
@@ -101,9 +102,9 @@ const UserManagement: React.FC = () => {
 
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [originalEditPassword, setOriginalEditPassword] = useState<string>('');
-  const [editMfBranchMode, setEditMfBranchMode] = useState<UserMfBranchAccessMode>('login_only');
+  const [editMfBranchMode, setEditMfBranchMode] = useState<UserMfBranchOverrideMode>('inherit_role');
   const [editMfBranchIds, setEditMfBranchIds] = useState<string[]>([]);
-  const [newMfBranchMode, setNewMfBranchMode] = useState<UserMfBranchAccessMode>('login_only');
+  const [newMfBranchMode, setNewMfBranchMode] = useState<UserMfBranchOverrideMode>('inherit_role');
   const [newMfBranchIds, setNewMfBranchIds] = useState<string[]>([]);
   const [editInsBranchMode, setEditInsBranchMode] = useState<UserInsBranchOverrideMode>('inherit_role');
   const [editInsBranchIds, setEditInsBranchIds] = useState<string[]>([]);
@@ -268,7 +269,8 @@ Please use at least 8 characters with upper, lower, number, and special characte
               editingUser.permissions,
               editMfBranchMode,
               editMfBranchIds,
-              branches
+              branches,
+              true
             ),
             editInsBranchMode,
             editInsBranchIds,
@@ -572,7 +574,7 @@ Please use at least 8 characters with upper, lower, number, and special characte
         permissions: isNewSuper
           ? []
           : applyInsuranceBranchAccessToPermissions(
-              applyUserMfBranchAccessToPermissions([], newMfBranchMode, newMfBranchIds, branches),
+              applyUserMfBranchAccessToPermissions([], newMfBranchMode, newMfBranchIds, branches, true),
               newInsBranchMode,
               newInsBranchIds,
               branches,
@@ -584,7 +586,7 @@ Please use at least 8 characters with upper, lower, number, and special characte
       setUsers(updated);
       window.dispatchEvent(new Event('userPermissionsUpdated'));
       setShowAdd(false);
-      setNewMfBranchMode('login_only');
+      setNewMfBranchMode('inherit_role');
       setNewMfBranchIds([]);
       setNewInsBranchMode('inherit_role');
       setNewInsBranchIds([]);
@@ -817,7 +819,11 @@ Please use at least 8 characters with upper, lower, number, and special characte
                                        getRoleName(u.roleId).toLowerCase().includes('super');
                                      if (isSuper) return null;
                                      const userRoleObj = roles.find(r => r.id === u.roleId);
-                                     const mfBadge = getMfBranchAccessSummary(u.permissions, branches);
+                                     const mfBadge = getMfBranchAccessSummary(
+                                       u.permissions,
+                                       branches,
+                                       userRoleObj?.permissions
+                                     );
                                      const insBadge = getInsuranceBranchAccessSummary(
                                        u.permissions,
                                        userRoleObj?.permissions,
@@ -874,11 +880,11 @@ Please use at least 8 characters with upper, lower, number, and special characte
                                      onClick={() => {
                                        setEditingUser(u);
                                        setOriginalEditPassword(u.password || '');
-                                       const mfAccess = parseUserMfBranchAccess(u.permissions, [], u.branchId, branches);
-                                       setEditMfBranchMode(mfAccess.mode);
+                                       const mfOverride = parseUserMfOverride(u.permissions, branches);
+                                       setEditMfBranchMode(mfOverride.mode);
                                        setEditMfBranchIds(
-                                         mfAccess.mode === 'selected'
-                                           ? mfAccess.explicitBranchKeys
+                                         mfOverride.mode === 'selected'
+                                           ? mfOverride.explicitBranchKeys
                                            : [resolveCanonicalBranchKey(u.branchId, branches)].filter(Boolean)
                                        );
                                        const insOverride = parseUserInsuranceOverride(u.permissions, branches);
@@ -986,11 +992,12 @@ Please use at least 8 characters with upper, lower, number, and special characte
                               Cross-branch visibility
                             </span>
                           </div>
-                          <div className="grid grid-cols-3 gap-1.5">
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                             {([
-                              { id: 'login_only', label: 'Login Branch Only' },
+                              { id: 'inherit_role', label: 'Role Default' },
+                              { id: 'login_only', label: 'Own Branch Only' },
                               { id: 'all', label: 'All Branches' },
-                              { id: 'selected', label: 'Selected Branches' }
+                              { id: 'selected', label: 'Selected' }
                             ] as const).map(opt => (
                               <button
                                 key={opt.id}
@@ -1264,11 +1271,12 @@ Please use at least 8 characters with upper, lower, number, and special characte
                               All MF Sub-Menus Visibility
                             </span>
                           </div>
-                          <div className="grid grid-cols-3 gap-1.5">
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                             {([
-                              { id: 'login_only', label: 'Login Branch Only' },
+                              { id: 'inherit_role', label: 'Role Default' },
+                              { id: 'login_only', label: 'Own Branch Only' },
                               { id: 'all', label: 'All Branches' },
-                              { id: 'selected', label: 'Selected Branches' }
+                              { id: 'selected', label: 'Selected' }
                             ] as const).map(opt => (
                               <button
                                 key={opt.id}
@@ -1326,12 +1334,23 @@ Please use at least 8 characters with upper, lower, number, and special characte
                             </div>
                           )}
                           <p className="text-[9px] font-semibold text-slate-500 leading-tight">
-                            {editMfBranchMode === 'login_only' && 'Default: User only sees Micro-Finance data of their logged-in branch.'}
-                            {editMfBranchMode === 'all' && 'Designated Access: User can view & filter Micro-Finance data of all branches.'}
-                            {editMfBranchMode === 'selected' && 'Designated Access: User can view Micro-Finance data of the checked branches (plus their login branch).'}
+                            {editMfBranchMode === 'inherit_role' && (() => {
+                              const selectedRole = roles.find(r => r.id === editingUser.roleId);
+                              const roleScope = parseUserMfBranchAccess([], selectedRole?.permissions, editingUser.branchId, branches);
+                              const scopeText =
+                                roleScope.mode === 'all'
+                                  ? 'All Branches'
+                                  : roleScope.mode === 'selected'
+                                    ? `${roleScope.allowedBranchKeys.length} Assigned Branches`
+                                    : 'Own Branch Only';
+                              return `Inherits Role Default (${scopeText}). Micro-Finance opens on the user's own branch by default.`;
+                            })()}
+                            {editMfBranchMode === 'login_only' && 'Own Branch Only: User strictly sees Micro-Finance data of their logged-in branch.'}
+                            {editMfBranchMode === 'all' && 'All Branches: Opens on user\'s own branch by default; can switch to view any branch.'}
+                            {editMfBranchMode === 'selected' && 'Selected Branches: Opens on user\'s own branch by default; can switch across the checked branches.'}
                           </p>
                           {(() => {
-                            if (editMfBranchMode === 'login_only') return null;
+                            if (editMfBranchMode === 'login_only' || editMfBranchMode === 'inherit_role') return null;
                             const selectedRole = roles.find(r => r.id === editingUser.roleId);
                             const rolePerms = Array.isArray(selectedRole?.permissions) ? selectedRole.permissions : [];
                             const hasRoleMfPerm = rolePerms.some(

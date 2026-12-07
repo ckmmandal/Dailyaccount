@@ -12,12 +12,14 @@ import type { GroupMeetingRecord } from '../services/meetingMinutesService';
 
 export const MF_BRANCH_SCOPE_PREFIX = 'mf_branch_scope:';
 export const MF_BRANCH_SCOPE_ALL = 'mf_branch_scope:all';
+export const MF_BRANCH_SCOPE_LOGIN_ONLY = 'mf_branch_scope:login_only';
 
 export const INS_BRANCH_SCOPE_PREFIX = 'ins_branch_scope:';
 export const INS_BRANCH_SCOPE_ALL = 'ins_branch_scope:all';
 export const INS_BRANCH_SCOPE_LOGIN_ONLY = 'ins_branch_scope:login_only';
 
 export type UserMfBranchAccessMode = 'login_only' | 'all' | 'selected';
+export type UserMfBranchOverrideMode = 'inherit_role' | 'login_only' | 'all' | 'selected';
 export type UserInsBranchOverrideMode = 'inherit_role' | 'login_only' | 'all' | 'selected';
 
 export interface UserMfBranchAccess {
@@ -107,9 +109,16 @@ export const findMatchingBranch = (
   );
 };
 
+const extractMfScopeTokens = (perms?: string[] | null): string[] =>
+  (Array.isArray(perms) ? perms : [])
+    .filter((p): p is string => typeof p === 'string' && p.toLowerCase().startsWith(MF_BRANCH_SCOPE_PREFIX))
+    .map(p => p.slice(MF_BRANCH_SCOPE_PREFIX.length).trim().toLowerCase())
+    .filter(Boolean);
+
 /**
  * Parses designated per-user (or role) Micro-Finance branch access tokens stored in permissions.
- * - No token => 'login_only' (strictly logged-in branch)
+ * Explicit user-level scope overrides role-level scope; defaults to 'login_only' (strictly logged-in branch).
+ * - No token / 'mf_branch_scope:login_only' => 'login_only' (strictly logged-in branch)
  * - 'mf_branch_scope:all' => 'all' (can view all branches across all MF sub-menus)
  * - 'mf_branch_scope:<branchKey>' => 'selected' (can view explicitly selected branches + own login branch)
  */
@@ -119,19 +128,22 @@ export const parseUserMfBranchAccess = (
   loggedInBranchKey?: string,
   branches: Branch[] = []
 ): UserMfBranchAccess => {
-  const combined = [
-    ...(Array.isArray(userPermissions) ? userPermissions : []),
-    ...(Array.isArray(rolePermissions) ? rolePermissions : [])
-  ].filter((p): p is string => typeof p === 'string');
-
-  const scopeTokens = combined
-    .filter(p => p.toLowerCase().startsWith(MF_BRANCH_SCOPE_PREFIX))
-    .map(p => p.slice(MF_BRANCH_SCOPE_PREFIX.length).trim().toLowerCase())
-    .filter(Boolean);
-
+  const userTokens = extractMfScopeTokens(userPermissions);
+  const roleTokens = extractMfScopeTokens(rolePermissions);
+  // Explicit user-level override takes precedence over role-level scope
+  const activeTokens = userTokens.length > 0 ? userTokens : roleTokens;
   const normalizedLoginKey = resolveCanonicalBranchKey(loggedInBranchKey, branches);
 
-  if (scopeTokens.includes('all')) {
+  if (activeTokens.includes('login_only')) {
+    return {
+      mode: 'login_only',
+      allowedBranchKeys: normalizedLoginKey ? [normalizedLoginKey] : [],
+      explicitBranchKeys: [],
+      canSwitchViewBranch: false
+    };
+  }
+
+  if (activeTokens.includes('all')) {
     return {
       mode: 'all',
       allowedBranchKeys: [],
@@ -142,7 +154,7 @@ export const parseUserMfBranchAccess = (
 
   const explicitKeys = Array.from(
     new Set(
-      scopeTokens
+      activeTokens
         .map(tok => resolveCanonicalBranchKey(tok, branches))
         .filter(Boolean)
     )
@@ -171,18 +183,54 @@ export const parseUserMfBranchAccess = (
 };
 
 /**
- * Updates a user's permissions array with the chosen Micro-Finance branch access mode
+ * Parses a user's explicit Micro-Finance branch override state for Admin Center -> User Management.
+ */
+export const parseUserMfOverride = (
+  userPermissions?: string[] | null,
+  branches: Branch[] = []
+): { mode: UserMfBranchOverrideMode; explicitBranchKeys: string[] } => {
+  const userTokens = extractMfScopeTokens(userPermissions);
+  if (userTokens.length === 0) {
+    return { mode: 'inherit_role', explicitBranchKeys: [] };
+  }
+  if (userTokens.includes('login_only')) {
+    return { mode: 'login_only', explicitBranchKeys: [] };
+  }
+  if (userTokens.includes('all')) {
+    return { mode: 'all', explicitBranchKeys: [] };
+  }
+  const explicitKeys = Array.from(
+    new Set(userTokens.map(tok => resolveCanonicalBranchKey(tok, branches)).filter(Boolean))
+  );
+  if (explicitKeys.length > 0) {
+    return { mode: 'selected', explicitBranchKeys: explicitKeys };
+  }
+  return { mode: 'inherit_role', explicitBranchKeys: [] };
+};
+
+/**
+ * Updates a user's or role's permissions array with the chosen Micro-Finance branch access mode
  * while preserving all unrelated permissions untouched.
+ * Pass `storeExplicitLoginOnly = true` for User-level overrides so 'login_only' can override a multi-branch Role.
  */
 export const applyUserMfBranchAccessToPermissions = (
   existingPermissions: string[] | undefined | null,
-  mode: UserMfBranchAccessMode,
+  mode: UserMfBranchOverrideMode,
   selectedBranchIds: string[] = [],
-  branches: Branch[] = []
+  branches: Branch[] = [],
+  storeExplicitLoginOnly: boolean = false
 ): string[] => {
   const cleaned = (Array.isArray(existingPermissions) ? existingPermissions : []).filter(
     p => typeof p === 'string' && !p.toLowerCase().startsWith(MF_BRANCH_SCOPE_PREFIX)
   );
+
+  if (mode === 'inherit_role') {
+    return cleaned;
+  }
+
+  if (mode === 'login_only') {
+    return storeExplicitLoginOnly ? [...cleaned, MF_BRANCH_SCOPE_LOGIN_ONLY] : cleaned;
+  }
 
   if (mode === 'all') {
     return [...cleaned, MF_BRANCH_SCOPE_ALL];
@@ -196,7 +244,9 @@ export const applyUserMfBranchAccessToPermissions = (
           .filter(Boolean)
       )
     );
-    if (canonicalKeys.length === 0) return cleaned;
+    if (canonicalKeys.length === 0) {
+      return storeExplicitLoginOnly ? [...cleaned, MF_BRANCH_SCOPE_LOGIN_ONLY] : cleaned;
+    }
     return [...cleaned, ...canonicalKeys.map(k => `${MF_BRANCH_SCOPE_PREFIX}${k}`)];
   }
 
@@ -208,9 +258,14 @@ export const applyUserMfBranchAccessToPermissions = (
  */
 export const getMfBranchAccessSummary = (
   userPermissions?: string[] | null,
-  branches: Branch[] = []
-): { label: string; isAll: boolean } | null => {
-  const parsed = parseUserMfBranchAccess(userPermissions, [], undefined, branches);
+  branches: Branch[] = [],
+  rolePermissions?: string[] | null
+): { label: string; isAll: boolean; isRestrictedOverride?: boolean } | null => {
+  const userTokens = extractMfScopeTokens(userPermissions);
+  if (userTokens.includes('login_only')) {
+    return { label: 'MF: Own Branch Only', isAll: false, isRestrictedOverride: true };
+  }
+  const parsed = parseUserMfBranchAccess(userPermissions, rolePermissions, undefined, branches);
   if (parsed.mode === 'all') {
     return { label: 'MF: All Branches', isAll: true };
   }

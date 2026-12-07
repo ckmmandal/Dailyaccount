@@ -21,6 +21,9 @@ import {
   INS_BRANCH_SCOPE_PREFIX,
   MF_BRANCH_SCOPE_PREFIX,
   UserMfBranchAccessMode,
+  parseUserMfBranchAccess,
+  applyUserMfBranchAccessToPermissions,
+  getMfBranchAccessSummary,
   parseUserInsuranceBranchAccess,
   applyInsuranceBranchAccessToPermissions,
   getInsuranceBranchAccessSummary,
@@ -1332,6 +1335,62 @@ export const RolePermissionManagement: React.FC = () => {
     ];
   }, [branches, authBranches]);
 
+  const roleMfBranchAccess = useMemo(() => {
+    if (!workingRole) {
+      return parseUserMfBranchAccess([], [], undefined, availableBranches);
+    }
+    return parseUserMfBranchAccess([], workingRole.permissions, undefined, availableBranches);
+  }, [workingRole, availableBranches]);
+
+  const handleSetRoleMfBranchMode = (mode: UserMfBranchAccessMode) => {
+    if (!workingRole || workingRole.id === '1') return;
+    if (isDayEndedForBranch()) {
+      showNotice('error', getDayEndedBlockMessage());
+      return;
+    }
+    const defaultSelected =
+      mode === 'selected'
+        ? (roleMfBranchAccess.explicitBranchKeys.length > 0
+            ? roleMfBranchAccess.explicitBranchKeys
+            : [resolveCanonicalBranchKey(availableBranches[0]?.id || 'main', availableBranches)].filter(Boolean))
+        : [];
+    const nextPerms = applyUserMfBranchAccessToPermissions(
+      workingRole.permissions,
+      mode,
+      defaultSelected,
+      availableBranches,
+      false
+    );
+    setWorkingRole({
+      ...workingRole,
+      permissions: nextPerms
+    });
+  };
+
+  const handleToggleRoleMfBranch = (branchKey: string) => {
+    if (!workingRole || workingRole.id === '1') return;
+    if (isDayEndedForBranch()) {
+      showNotice('error', getDayEndedBlockMessage());
+      return;
+    }
+    const existing = roleMfBranchAccess.explicitBranchKeys;
+    const nextSelected = existing.includes(branchKey)
+      ? existing.filter(k => k !== branchKey)
+      : [...existing, branchKey];
+    const nextMode: UserMfBranchAccessMode = nextSelected.length > 0 ? 'selected' : 'login_only';
+    const nextPerms = applyUserMfBranchAccessToPermissions(
+      workingRole.permissions,
+      nextMode,
+      nextSelected,
+      availableBranches,
+      false
+    );
+    setWorkingRole({
+      ...workingRole,
+      permissions: nextPerms
+    });
+  };
+
   const roleInsuranceBranchAccess = useMemo(() => {
     if (!workingRole) {
       return parseUserInsuranceBranchAccess([], [], undefined, availableBranches);
@@ -2210,6 +2269,27 @@ export const RolePermissionManagement: React.FC = () => {
                     </div>
 
                     <div className="flex items-center space-x-2 shrink-0" onClick={e => e.stopPropagation()}>
+                      {menuGroup.id === 'micro_finance' && (() => {
+                        if (isSuperAdminRole) {
+                          return (
+                            <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[9.5px] font-bold">
+                              <Building2 size={10} />
+                              All Branches
+                            </span>
+                          );
+                        }
+                        const badge = getMfBranchAccessSummary([], availableBranches, workingRole?.permissions);
+                        return (
+                          <span className={`hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[9.5px] font-bold ${
+                            badge
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                              : 'bg-slate-100 border-slate-200 text-slate-600'
+                          }`}>
+                            <Building2 size={10} />
+                            {badge ? badge.label.replace(/^MF:\s*/i, '') : 'Own Branch Only'}
+                          </span>
+                        );
+                      })()}
                       {menuGroup.id === 'insurance' && (() => {
                         if (isSuperAdminRole) {
                           return (
@@ -2389,6 +2469,98 @@ export const RolePermissionManagement: React.FC = () => {
                           })}
                         </tbody>
                       </table>
+
+                      {/* Micro-Finance Branch Visibility Scope Control */}
+                      {menuGroup.id === 'micro_finance' && (
+                        <div className="px-4 py-3 bg-emerald-50/50 border-t border-emerald-100 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <div className="p-1.5 rounded-lg bg-emerald-100 text-emerald-800">
+                                <Building2 size={13} />
+                              </div>
+                              <div>
+                                <div className="text-[11px] font-black text-emerald-950 uppercase tracking-wide">
+                                  Micro-Finance Branch Visibility Scope
+                                </div>
+                                <p className="text-[10px] text-emerald-800/80 font-medium">
+                                  Default is Own Branch Only: users in this role see only their assigned branch in Micro-Finance unless extra branches are enabled.
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+
+                          {isSuperAdminRole ? (
+                            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-emerald-200 text-[11px] font-bold text-emerald-900">
+                              <ShieldCheck size={13} className="text-emerald-700" />
+                              <span>Super Admin always has unrestricted All Branches visibility.</span>
+                            </div>
+                          ) : (
+                            <div className="space-y-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                {([
+                                  { id: 'login_only', label: 'Own Branch Only (Default)' },
+                                  { id: 'selected', label: 'Selected Branches' },
+                                  { id: 'all', label: 'All Branches' }
+                                ] as const).map(opt => {
+                                  const isActive = roleMfBranchAccess.mode === opt.id;
+                                  return (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      disabled={isDayEnded}
+                                      onClick={() => handleSetRoleMfBranchMode(opt.id)}
+                                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer disabled:opacity-50 ${
+                                        isActive
+                                          ? 'bg-[#00593B] text-white border-[#00593B] shadow-2xs'
+                                          : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-400'
+                                      }`}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+
+                              {roleMfBranchAccess.mode === 'selected' && (
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-0.5">
+                                  {availableBranches.map(b => {
+                                    const bKey = resolveCanonicalBranchKey(b.id, availableBranches);
+                                    const isChecked = roleMfBranchAccess.explicitBranchKeys.includes(bKey);
+                                    return (
+                                      <label
+                                        key={b.id}
+                                        className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
+                                          isChecked
+                                            ? 'bg-white border-emerald-500 text-emerald-950 shadow-2xs'
+                                            : 'bg-white/80 border-slate-200 text-slate-600 hover:border-emerald-300'
+                                        }`}
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={isChecked}
+                                          disabled={isDayEnded}
+                                          onChange={() => handleToggleRoleMfBranch(bKey)}
+                                          className="w-3.5 h-3.5 rounded text-emerald-600 border-slate-300"
+                                        />
+                                        <span className="truncate">{b.name}</span>
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              <p className="text-[10px] font-semibold text-slate-600">
+                                {roleMfBranchAccess.mode === 'login_only' &&
+                                  'Strict Branch Isolation: Staff can view and work on Micro-Finance records of their logged-in branch only.'}
+                                {roleMfBranchAccess.mode === 'selected' &&
+                                  'Multi-Branch Scope: Opens on the user\'s own branch by default, with dropdown option to switch across checked branches.'}
+                                {roleMfBranchAccess.mode === 'all' &&
+                                  'Head Office / Full Scope: Opens on the user\'s own branch by default, with dropdown option to view all cooperative branches.'}
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {/* Insurance Branch Visibility Scope Control */}
                       {menuGroup.id === 'insurance' && (
