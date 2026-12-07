@@ -187,7 +187,16 @@ const LedgerManagement: React.FC = () => {
   useEffect(() => {
     loadData();
 
+    let lastFocusRefreshAt = Date.now();
     const handleSyncEvent = () => {
+      lastFocusRefreshAt = Date.now();
+      loadData(false);
+    };
+    const handleThrottledFocusSync = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const now = Date.now();
+      if (now - lastFocusRefreshAt < 60000) return;
+      lastFocusRefreshAt = now;
       loadData(false);
     };
 
@@ -195,16 +204,16 @@ const LedgerManagement: React.FC = () => {
     window.addEventListener('dailyDataChanged', handleSyncEvent);
     window.addEventListener('account_balance_updated', handleSyncEvent);
     window.addEventListener('ledger_data_updated', handleSyncEvent);
-    window.addEventListener('focus', handleSyncEvent);
-    document.addEventListener('visibilitychange', handleSyncEvent);
+    window.addEventListener('focus', handleThrottledFocusSync);
+    document.addEventListener('visibilitychange', handleThrottledFocusSync);
 
     return () => {
       window.removeEventListener('storage', handleSyncEvent);
       window.removeEventListener('dailyDataChanged', handleSyncEvent);
       window.removeEventListener('account_balance_updated', handleSyncEvent);
       window.removeEventListener('ledger_data_updated', handleSyncEvent);
-      window.removeEventListener('focus', handleSyncEvent);
-      document.removeEventListener('visibilitychange', handleSyncEvent);
+      window.removeEventListener('focus', handleThrottledFocusSync);
+      document.removeEventListener('visibilitychange', handleThrottledFocusSync);
     };
   }, [loadData]);
 

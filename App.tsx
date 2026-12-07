@@ -661,7 +661,10 @@ const AppLayout: React.FC = () => {
 
   useEffect(() => {
     checkUnreadChat();
-    const interval = setInterval(checkUnreadChat, 2500);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      checkUnreadChat();
+    }, 30000);
     
     const handleMsgEvt = (e: { detail?: ChatMessage } | Event) => {
       checkUnreadChat();
@@ -915,16 +918,29 @@ const AppLayout: React.FC = () => {
       }
     };
 
+    let lastDailyAlertsSyncAt = Date.now();
+    const runDailyAlertsIfVisible = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      lastDailyAlertsSyncAt = Date.now();
+      void checkDailyAlerts();
+    };
+    const handleDailyAlertsFocus = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (Date.now() - lastDailyAlertsSyncAt < 5 * 60 * 1000) return;
+      lastDailyAlertsSyncAt = Date.now();
+      void checkDailyAlerts();
+    };
+
     checkDailyAlerts();
-    const interval = setInterval(checkDailyAlerts, 30000);
+    const interval = setInterval(runDailyAlertsIfVisible, 5 * 60 * 1000);
     window.addEventListener('storage', checkDailyAlerts);
-    window.addEventListener('focus', checkDailyAlerts);
+    window.addEventListener('focus', handleDailyAlertsFocus);
     window.addEventListener('saccos_popup_notice_updated', checkDailyAlerts);
     window.addEventListener('mf_savings_updated', checkDailyAlerts);
     return () => {
       clearInterval(interval);
       window.removeEventListener('storage', checkDailyAlerts);
-      window.removeEventListener('focus', checkDailyAlerts);
+      window.removeEventListener('focus', handleDailyAlertsFocus);
       window.removeEventListener('saccos_popup_notice_updated', checkDailyAlerts);
       window.removeEventListener('mf_savings_updated', checkDailyAlerts);
     };
@@ -1808,7 +1824,7 @@ const AppLayout: React.FC = () => {
         )}
 
         <div className="flex-1 overflow-y-auto p-3 md:p-4">
-          <div className="w-full h-full">
+          <div key={currentBranchId} className="w-full h-full">
             <Routes>
               <Route path="/" element={<DefaultRedirect />} />
               <Route path="/dashboard" element={<ProtectedRoute permission="view_reports"><SummaryReport /></ProtectedRoute>} />

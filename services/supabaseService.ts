@@ -6881,110 +6881,153 @@ export const supabaseService = {
     }
   },
 
-  async getChatMessages(): Promise<ChatMessage[]> {
+  _chatSyncCache: {
+    updatedAt: null as string | null,
+    fetchedAt: 0,
+    inFlight: null as Promise<ChatMessage[]> | null
+  },
+
+  invalidateChatSyncCache() {
+    this._chatSyncCache.updatedAt = null;
+    this._chatSyncCache.fetchedAt = 0;
+  },
+
+  async getChatMessages(options?: { force?: boolean }): Promise<ChatMessage[]> {
     this.getChatRealtimeChannel();
     const local = getLocalDB<ChatMessage[]>('chat_messages', []);
-    let remoteMsgs: ChatMessage[] = [];
+    const now = Date.now();
 
-    // 1. Try reading from individual recent message records in 'settings' (like saccos_chat_msg_%)
-    try {
-      const { data: indRecords } = await supabase
-        .from('settings')
-        .select('id, data')
-        .like('id', 'saccos_chat_msg_%')
-        .order('updated_at', { ascending: false })
-        .limit(200);
+    if (!options?.force) {
+      if (this._chatSyncCache.inFlight) {
+        return this._chatSyncCache.inFlight;
+      }
+      if (this._chatSyncCache.fetchedAt > 0 && now - this._chatSyncCache.fetchedAt < 10000) {
+        return local;
+      }
+    }
 
-      if (indRecords && Array.isArray(indRecords)) {
-        indRecords.forEach(rec => {
-          if (rec.data && rec.data.id) {
-            remoteMsgs.push(rec.data);
+    const runSync = async (): Promise<ChatMessage[]> => {
+      // Lightweight ~50-byte watermark check to avoid downloading multi-MB chat blobs when unchanged
+      let remoteUpdatedAt: string | null = null;
+      try {
+        const { data: metaRow } = await supabase
+          .from('settings')
+          .select('updated_at')
+          .eq('id', 'saccos_chat_messages_store')
+          .maybeSingle();
+
+        remoteUpdatedAt = typeof metaRow?.updated_at === 'string' ? metaRow.updated_at : null;
+        if (
+          !options?.force &&
+          this._chatSyncCache.fetchedAt > 0 &&
+          remoteUpdatedAt &&
+          remoteUpdatedAt === this._chatSyncCache.updatedAt
+        ) {
+          this._chatSyncCache.fetchedAt = Date.now();
+          return getLocalDB<ChatMessage[]>('chat_messages', []);
+        }
+      } catch {
+        // Proceed with normal fetch if lightweight check fails
+      }
+
+      let remoteMsgs: ChatMessage[] = [];
+
+      // 1. Primary cloud store (single query instead of downloading 3 duplicate sources)
+      try {
+        const { data: storeData } = await supabase
+          .from('settings')
+          .select('data, updated_at')
+          .eq('id', 'saccos_chat_messages_store')
+          .maybeSingle();
+
+        if (typeof storeData?.updated_at === 'string') {
+          remoteUpdatedAt = storeData.updated_at;
+        }
+        if (storeData?.data && Array.isArray(storeData.data.messages)) {
+          remoteMsgs = storeData.data.messages;
+        }
+      } catch (e) {
+        console.warn("Could not fetch chat from settings store:", e);
+      }
+
+      // 2. Fallback to chat_messages table only if the primary settings store is empty
+      if (remoteMsgs.length === 0) {
+        try {
+          const { data, error } = await supabase
+            .from('chat_messages')
+            .select('*')
+            .order('created_at', { ascending: true })
+            .limit(500);
+
+          if (!error && Array.isArray(data) && data.length > 0) {
+            const tableMsgs: ChatMessage[] = data.map((row: Record<string, unknown>) => ({
+              id: String(row.id || ''),
+              channelId: typeof row.channel_id === 'string' ? row.channel_id : undefined,
+              recipientId: typeof row.recipient_id === 'string' ? row.recipient_id : undefined,
+              recipientName: typeof row.recipient_name === 'string' ? row.recipient_name : undefined,
+              senderId: String(row.sender_id || ''),
+              senderName: String(row.sender_name || ''),
+              senderUsername: typeof row.sender_username === 'string' ? row.sender_username : undefined,
+              senderDesignation: typeof row.sender_designation === 'string' ? row.sender_designation : undefined,
+              senderBranchId: typeof row.sender_branch_id === 'string' ? row.sender_branch_id : undefined,
+              senderBranchName: typeof row.sender_branch_name === 'string' ? row.sender_branch_name : undefined,
+              senderPhoto: typeof row.sender_photo === 'string' ? row.sender_photo : undefined,
+              content: typeof row.content === 'string' ? row.content : '',
+              attachments: Array.isArray(row.attachments) ? row.attachments : [],
+              reactions: Array.isArray(row.reactions) ? row.reactions : [],
+              replyTo: (row.reply_to as ChatMessage['replyTo']) || undefined,
+              isImportant: Boolean(row.is_important),
+              readBy: Array.isArray(row.read_by) ? (row.read_by as string[]) : [],
+              createdAt: Number(row.created_at) || Date.now(),
+              updatedAt: row.updated_at ? Number(row.updated_at) : undefined
+            }));
+
+            remoteMsgs = tableMsgs;
           }
-        });
+        } catch {
+          // Table doesn't exist, safely ignore
+        }
       }
-    } catch (indErr) {
-      console.warn("Could not fetch individual chat messages from settings:", indErr);
-    }
 
-    // 2. Try reading from Supabase 'settings' persistent cloud store
-    try {
-      const { data: storeData } = await supabase
-        .from('settings')
-        .select('data')
-        .eq('id', 'saccos_chat_messages_store')
-        .maybeSingle();
+      // 3. Merge remote messages with local cache (union by ID)
+      const latestLocal = getLocalDB<ChatMessage[]>('chat_messages', []);
+      const mergedMap = new Map<string, ChatMessage>();
+      latestLocal.forEach(m => mergedMap.set(m.id, m));
 
-      if (storeData?.data && Array.isArray(storeData.data.messages)) {
-        remoteMsgs = [...remoteMsgs, ...storeData.data.messages];
-      }
-    } catch (e) {
-      console.warn("Could not fetch chat from settings store:", e);
-    }
+      remoteMsgs.forEach(rm => {
+        const existing = mergedMap.get(rm.id);
+        if (!existing) {
+          mergedMap.set(rm.id, rm);
+        } else {
+          const combinedReadBy = Array.from(new Set([...(existing.readBy || []), ...(rm.readBy || [])]));
+          const latestTime = Math.max(existing.updatedAt || 0, rm.updatedAt || 0, existing.createdAt, rm.createdAt);
+          mergedMap.set(rm.id, {
+            ...rm,
+            readBy: combinedReadBy,
+            reactions: (rm.reactions && rm.reactions.length) ? rm.reactions : (existing.reactions || []),
+            updatedAt: latestTime > existing.createdAt ? latestTime : undefined
+          });
+        }
+      });
 
-    // 3. Also try reading from 'chat_messages' table if present
-    try {
-      const { data, error } = await supabase
-        .from('chat_messages')
-        .select('*')
-        .order('created_at', { ascending: true })
-        .limit(1000);
+      const finalMessages = Array.from(mergedMap.values()).sort((a, b) => a.createdAt - b.createdAt);
+      saveLocalDB('chat_messages', finalMessages);
+      this._chatSyncCache.updatedAt = remoteUpdatedAt;
+      this._chatSyncCache.fetchedAt = Date.now();
+      return finalMessages;
+    };
 
-      if (!error && Array.isArray(data) && data.length > 0) {
-        const tableMsgs: ChatMessage[] = data.map((row: any) => ({
-          id: row.id,
-          channelId: row.channel_id,
-          recipientId: row.recipient_id,
-          recipientName: row.recipient_name,
-          senderId: row.sender_id,
-          senderName: row.sender_name,
-          senderUsername: row.sender_username,
-          senderDesignation: row.sender_designation,
-          senderBranchId: row.sender_branch_id,
-          senderBranchName: row.sender_branch_name,
-          senderPhoto: row.sender_photo,
-          content: row.content || '',
-          attachments: Array.isArray(row.attachments) ? row.attachments : [],
-          reactions: Array.isArray(row.reactions) ? row.reactions : [],
-          replyTo: row.reply_to || undefined,
-          isImportant: Boolean(row.is_important),
-          readBy: Array.isArray(row.read_by) ? row.read_by : [],
-          createdAt: Number(row.created_at) || Date.now(),
-          updatedAt: row.updated_at ? Number(row.updated_at) : undefined
-        }));
-
-        remoteMsgs = [...remoteMsgs, ...tableMsgs];
-      }
-    } catch (tableErr) {
-      // Table doesn't exist, safely ignore
-    }
-
-    // 4. Merge all remote messages with local storage (union by ID)
-    const mergedMap = new Map<string, ChatMessage>();
-    local.forEach(m => mergedMap.set(m.id, m));
-
-    remoteMsgs.forEach(rm => {
-      const existing = mergedMap.get(rm.id);
-      if (!existing) {
-        mergedMap.set(rm.id, rm);
-      } else {
-        // Merge readBy sets and reactions
-        const combinedReadBy = Array.from(new Set([...(existing.readBy || []), ...(rm.readBy || [])]));
-        const latestTime = Math.max(existing.updatedAt || 0, rm.updatedAt || 0, existing.createdAt, rm.createdAt);
-        mergedMap.set(rm.id, {
-          ...rm,
-          readBy: combinedReadBy,
-          reactions: (rm.reactions && rm.reactions.length) ? rm.reactions : (existing.reactions || []),
-          updatedAt: latestTime > existing.createdAt ? latestTime : undefined
-        });
+    const promise = runSync().finally(() => {
+      if (this._chatSyncCache.inFlight === promise) {
+        this._chatSyncCache.inFlight = null;
       }
     });
-
-    const finalMessages = Array.from(mergedMap.values()).sort((a, b) => a.createdAt - b.createdAt);
-    saveLocalDB('chat_messages', finalMessages);
-    return finalMessages;
+    this._chatSyncCache.inFlight = promise;
+    return promise;
   },
 
   async sendChatMessage(msg: ChatMessage): Promise<ChatMessage> {
+    this.invalidateChatSyncCache();
     const local = getLocalDB<ChatMessage[]>('chat_messages', []);
     const updated = [...local.filter(m => m.id !== msg.id), msg];
     saveLocalDB('chat_messages', updated);
@@ -7072,6 +7115,7 @@ export const supabaseService = {
 
   async deleteChatMessage(id: string): Promise<void> {
     const local = getLocalDB<ChatMessage[]>('chat_messages', []);
+    this.invalidateChatSyncCache();
     const updated = local.filter(m => m.id !== id);
     saveLocalDB('chat_messages', updated);
 

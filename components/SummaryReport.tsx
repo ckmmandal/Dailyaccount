@@ -151,7 +151,10 @@ const SummaryReport: React.FC = () => {
       }
     };
     fetchBranchStatusData();
-    const interval = setInterval(fetchBranchStatusData, 30000);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void fetchBranchStatusData();
+    }, 180000);
     return () => {
       isMounted = false;
       clearInterval(interval);

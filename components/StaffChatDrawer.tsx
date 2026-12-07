@@ -507,7 +507,10 @@ export const StaffChatDrawer: React.FC<StaffChatDrawerProps> = ({
     window.addEventListener('saccos_chat_reaction', handleReaction);
     window.addEventListener('storage', handleStorageChange);
 
-    const pollInterval = setInterval(checkServerMessages, 2500);
+    const pollInterval = setInterval(() => {
+      if (!isOpen || (typeof document !== 'undefined' && document.hidden)) return;
+      checkServerMessages();
+    }, 10000);
 
     return () => {
       window.removeEventListener('saccos_chat_message', handleNewMessage);
@@ -519,7 +522,7 @@ export const StaffChatDrawer: React.FC<StaffChatDrawerProps> = ({
         broadcastChannel.close();
       }
     };
-  }, [notifyIncomingMessage, user?.branchId, userProfile.identifiers, userProfile.isSuperAdmin, userProfile.names]);
+  }, [isOpen, notifyIncomingMessage, user?.branchId, userProfile.identifiers, userProfile.isSuperAdmin, userProfile.names]);
 
   // Auto dismiss toast after 6 seconds
   useEffect(() => {

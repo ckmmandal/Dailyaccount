@@ -480,20 +480,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       branchId: targetId
     };
     writeSuperAdminBranchOverride(updatedUser, targetId);
-    userRef.current = updatedUser;
-    setUser(updatedUser);
-    safePersistAuthUser(updatedUser);
     try {
       localStorage.setItem('ZEN_ACTIVE_BRANCH_ID', targetId);
     } catch {
       // Ignore storage errors
     }
+    supabaseService.invalidateMemoryCache();
+    userRef.current = updatedUser;
+    setUser(updatedUser);
+    safePersistAuthUser(updatedUser);
     window.dispatchEvent(new CustomEvent('branchSwitched', { detail: { branchId: targetId } }));
-
-    // Automatically refresh the page to reload all branch data cleanly
-    setTimeout(() => {
-      window.location.reload();
-    }, 150);
   };
 
   // Configurable Inactivity Auto Logout (defaults to 30 minutes, configurable in Admin Center Settings)
@@ -621,8 +617,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       void refreshRoles();
     };
     const handleFocusSync = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       const now = Date.now();
-      if (now - lastFocusSyncRef.current < 5000) return;
+      if (now - lastFocusSyncRef.current < 300000) return;
       lastFocusSyncRef.current = now;
       void refreshUser();
       void refreshRoles();
