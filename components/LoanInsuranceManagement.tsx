@@ -142,9 +142,8 @@ export const LoanInsuranceManagement: React.FC = () => {
   // Branch Scope:
   // - Super Admin: All branches + branch-wise filter dropdown
   // - Role / User granted 'All Branches' or 'Selected Branches': designated branches + branch-wise filter dropdown
+  // - Designated Multi-Branch User: defaults to their own logged-in branch on load, with dropdown to switch across assigned branches
   // - Standard branch user (default): strictly sees ONLY their logged-in branch
-  const [selectedBranchFilter, setSelectedBranchFilter] = useState<string>('ALL');
-
   const loggedInBranchObj = useMemo(() => {
     return (
       findMatchingBranch(branch?.id || branch?.name || user?.branchId, availableBranches) ||
@@ -180,17 +179,56 @@ export const LoanInsuranceManagement: React.FC = () => {
     return loggedInBranchObj ? [loggedInBranchObj] : availableBranches.slice(0, 1);
   }, [hasAllInsBranchesAccess, userInsBranchAccess, availableBranches, loggedInBranchObj]);
 
-  // Reset branch filter if the user's allowed branch list changes and excludes the current selection
+  const defaultOwnInsBranchOptionId = useMemo(() => {
+    const matchedOwn = selectableInsBranches.find(
+      b => resolveCanonicalBranchKey(b.id, availableBranches) === loggedInBranchKey
+    );
+    return matchedOwn?.id || loggedInBranchObj?.id || selectableInsBranches[0]?.id || 'ALL';
+  }, [selectableInsBranches, availableBranches, loggedInBranchKey, loggedInBranchObj]);
+
+  const hasManuallyPickedInsBranchRef = useRef(false);
+  const [selectedBranchFilter, setSelectedBranchFilter] = useState<string>(() =>
+    isSuperAdmin ? 'ALL' : defaultOwnInsBranchOptionId
+  );
+
+  // Reset manual branch pick whenever logged-in user or their active branch changes
   useEffect(() => {
+    hasManuallyPickedInsBranchRef.current = false;
+    if (isSuperAdmin) {
+      setSelectedBranchFilter('ALL');
+    }
+  }, [user?.id, loggedInBranchKey, isSuperAdmin]);
+
+  // Keep non-Super-Admin default aligned with their own branch once branches load,
+  // and reset if the user's allowed branch list changes and excludes the current selection
+  useEffect(() => {
+    if (isSuperAdmin) {
+      if (selectedBranchFilter === 'ALL') return;
+      const targetKey = resolveCanonicalBranchKey(selectedBranchFilter, availableBranches);
+      const stillAllowed = selectableInsBranches.some(
+        b => resolveCanonicalBranchKey(b.id, availableBranches) === targetKey
+      );
+      if (!stillAllowed) {
+        setSelectedBranchFilter('ALL');
+      }
+      return;
+    }
+    if (!hasManuallyPickedInsBranchRef.current) {
+      if (selectedBranchFilter !== defaultOwnInsBranchOptionId) {
+        setSelectedBranchFilter(defaultOwnInsBranchOptionId);
+      }
+      return;
+    }
     if (selectedBranchFilter === 'ALL') return;
     const targetKey = resolveCanonicalBranchKey(selectedBranchFilter, availableBranches);
     const stillAllowed = selectableInsBranches.some(
       b => resolveCanonicalBranchKey(b.id, availableBranches) === targetKey
     );
     if (!stillAllowed) {
-      setSelectedBranchFilter('ALL');
+      hasManuallyPickedInsBranchRef.current = false;
+      setSelectedBranchFilter(defaultOwnInsBranchOptionId);
     }
-  }, [selectedBranchFilter, selectableInsBranches, availableBranches]);
+  }, [isSuperAdmin, selectedBranchFilter, defaultOwnInsBranchOptionId, selectableInsBranches, availableBranches]);
 
   const effectiveInsBranchKeys = useMemo(() => {
     if (hasAllInsBranchesAccess) {
@@ -206,7 +244,7 @@ export const LoanInsuranceManagement: React.FC = () => {
       if (single && userInsBranchAccess.allowedBranchKeys.includes(single)) {
         return [single];
       }
-      return userInsBranchAccess.allowedBranchKeys;
+      return loggedInBranchKey ? [loggedInBranchKey] : userInsBranchAccess.allowedBranchKeys;
     }
     return loggedInBranchKey ? [loggedInBranchKey] : [];
   }, [hasAllInsBranchesAccess, userInsBranchAccess, selectedBranchFilter, loggedInBranchKey, availableBranches]);
@@ -3017,19 +3055,35 @@ export const LoanInsuranceManagement: React.FC = () => {
               <select
                 aria-label="Filter Insurance by Branch"
                 value={selectedBranchFilter}
-                onChange={e => setSelectedBranchFilter(e.target.value)}
+                onChange={e => {
+                  hasManuallyPickedInsBranchRef.current = true;
+                  setSelectedBranchFilter(e.target.value);
+                }}
                 className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none cursor-pointer pr-1"
               >
-                <option value="ALL">
-                  {hasAllInsBranchesAccess
-                    ? 'All Branches'
-                    : `All Allowed (${selectableInsBranches.length})`}
-                </option>
-                {selectableInsBranches.map(b => (
-                  <option key={b.id} value={b.id}>
-                    {formatBranchLabel(b.id)}
-                  </option>
-                ))}
+                {isSuperAdmin ? (
+                  <>
+                    <option value="ALL">All Branches</option>
+                    {selectableInsBranches.map(b => (
+                      <option key={b.id} value={b.id}>
+                        {formatBranchLabel(b.id)}
+                      </option>
+                    ))}
+                  </>
+                ) : (
+                  <>
+                    {selectableInsBranches.map(b => (
+                      <option key={b.id} value={b.id}>
+                        {formatBranchLabel(b.id)}
+                      </option>
+                    ))}
+                    <option value="ALL">
+                      {hasAllInsBranchesAccess
+                        ? 'All Branches'
+                        : `All Allowed (${selectableInsBranches.length})`}
+                    </option>
+                  </>
+                )}
               </select>
             </div>
           ) : (
@@ -4054,19 +4108,35 @@ export const LoanInsuranceManagement: React.FC = () => {
                     <select
                       aria-label="Filter Report by Branch"
                       value={selectedBranchFilter}
-                      onChange={e => setSelectedBranchFilter(e.target.value)}
+                      onChange={e => {
+                        hasManuallyPickedInsBranchRef.current = true;
+                        setSelectedBranchFilter(e.target.value);
+                      }}
                       className="bg-transparent text-xs font-bold text-slate-900 focus:outline-none cursor-pointer"
                     >
-                      <option value="ALL">
-                        {hasAllInsBranchesAccess
-                          ? 'All Branches'
-                          : `All Allowed (${selectableInsBranches.length})`}
-                      </option>
-                      {selectableInsBranches.map(b => (
-                        <option key={b.id} value={b.id}>
-                          {formatBranchLabel(b.id)}
-                        </option>
-                      ))}
+                      {isSuperAdmin ? (
+                        <>
+                          <option value="ALL">All Branches</option>
+                          {selectableInsBranches.map(b => (
+                            <option key={b.id} value={b.id}>
+                              {formatBranchLabel(b.id)}
+                            </option>
+                          ))}
+                        </>
+                      ) : (
+                        <>
+                          {selectableInsBranches.map(b => (
+                            <option key={b.id} value={b.id}>
+                              {formatBranchLabel(b.id)}
+                            </option>
+                          ))}
+                          <option value="ALL">
+                            {hasAllInsBranchesAccess
+                              ? 'All Branches'
+                              : `All Allowed (${selectableInsBranches.length})`}
+                          </option>
+                        </>
+                      )}
                     </select>
                   </div>
                 ) : (
@@ -4486,6 +4556,11 @@ export const LoanInsuranceManagement: React.FC = () => {
         {activeMenu === 'control_panel' && (
           <div className="space-y-4">
             <h2 className="text-base font-extrabold text-slate-900">Approved Insurance Underwriting Partners</h2>
+            {companies.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs font-semibold text-slate-500">
+                No insurance partner companies configured yet.
+              </div>
+            ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {companies.map(c => (
                 <div key={c.id} className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex flex-col justify-between">
@@ -4512,6 +4587,7 @@ export const LoanInsuranceManagement: React.FC = () => {
                 </div>
               ))}
             </div>
+            )}
           </div>
         )}
       </main>

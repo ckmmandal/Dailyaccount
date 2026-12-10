@@ -188,7 +188,6 @@ export interface DepreciationScheduleRow {
 }
 
 const STORAGE_KEY = 'saccos_db_depreciation_registry_v1';
-const CLOUD_KEY = 'depreciation_registry_v1';
 
 const getTodayBs = (): string => {
   try {
@@ -781,20 +780,7 @@ const syncCloudStore = async (
   if (!supabase) return;
 
   try {
-    const ops: Array<{ label: string; promise: PromiseLike<{ error: { message: string } | null }> }> = [
-      {
-        label: 'daily_data',
-        promise: supabase.from('daily_data').upsert(
-          {
-            id: CLOUD_KEY,
-            key: CLOUD_KEY,
-            data,
-            updated_at: new Date().toISOString()
-          },
-          { onConflict: 'id' }
-        )
-      }
-    ];
+    const ops: Array<{ label: string; promise: PromiseLike<{ error: { message: string } | null }> }> = [];
 
     if (data.categories.length > 0) {
       ops.push({ label: 'asset_categories', promise: supabase.from('asset_categories').upsert(data.categories.map(mapCategoryToRow), { onConflict: 'id' }) });
@@ -839,6 +825,48 @@ const syncCloudStore = async (
 };
 
 export const depreciationService = {
+  syncLegacyDumpToTables: async (legacyData: Partial<DepreciationStoreData>): Promise<number> => {
+    if (!supabase || !legacyData || typeof legacyData !== 'object') return 0;
+    const ops: Array<PromiseLike<{ error: { message: string } | null }>> = [];
+    let count = 0;
+
+    if (Array.isArray(legacyData.categories) && legacyData.categories.length > 0) {
+      ops.push(supabase.from('asset_categories').upsert(legacyData.categories.map(mapCategoryToRow), { onConflict: 'id' }));
+      count += legacyData.categories.length;
+    }
+    if (Array.isArray(legacyData.assets) && legacyData.assets.length > 0) {
+      ops.push(supabase.from('fixed_assets').upsert(legacyData.assets.map(mapAssetToRow), { onConflict: 'id' }));
+      count += legacyData.assets.length;
+    }
+    if (Array.isArray(legacyData.transfers) && legacyData.transfers.length > 0) {
+      ops.push(supabase.from('asset_transfers').upsert(legacyData.transfers.map(mapTransferToRow), { onConflict: 'id' }));
+      count += legacyData.transfers.length;
+    }
+    if (Array.isArray(legacyData.entries) && legacyData.entries.length > 0) {
+      ops.push(supabase.from('depreciation_entries').upsert(legacyData.entries.map(mapEntryToRow), { onConflict: 'id' }));
+      count += legacyData.entries.length;
+    }
+    if (Array.isArray(legacyData.vouchers) && legacyData.vouchers.length > 0) {
+      ops.push(supabase.from('depreciation_vouchers').upsert(legacyData.vouchers.map(mapVoucherToRow), { onConflict: 'id' }));
+      count += legacyData.vouchers.length;
+    }
+    if (Array.isArray(legacyData.financialYears) && legacyData.financialYears.length > 0) {
+      ops.push(supabase.from('depreciation_financial_years').upsert(legacyData.financialYears.map(mapFyToRow), { onConflict: 'id' }));
+      count += legacyData.financialYears.length;
+    }
+    if (legacyData.settings && typeof legacyData.settings === 'object') {
+      ops.push(supabase.from('depreciation_settings').upsert(mapSettingsToRow({ ...DEFAULT_SETTINGS, ...legacyData.settings }), { onConflict: 'id' }));
+      count += 1;
+    }
+
+    const results = await Promise.all(ops);
+    const failed = results.find(r => r.error);
+    if (failed?.error) {
+      throw new Error(failed.error.message);
+    }
+    return count;
+  },
+
   getAll: async (): Promise<DepreciationStoreData> => {
     const local = readLocalStore();
     if (supabase) {
@@ -850,8 +878,7 @@ export const depreciationService = {
           entryRes,
           vouchRes,
           fyRes,
-          setRes,
-          dailyRes
+          setRes
         ] = await Promise.all([
           supabase.from('asset_categories').select('*'),
           supabase.from('fixed_assets').select('*').order('created_at', { ascending: false }),
@@ -859,11 +886,8 @@ export const depreciationService = {
           supabase.from('depreciation_entries').select('*').order('calculated_at', { ascending: false }),
           supabase.from('depreciation_vouchers').select('*').order('created_at', { ascending: false }),
           supabase.from('depreciation_financial_years').select('*'),
-          supabase.from('depreciation_settings').select('*').eq('id', 'default').maybeSingle(),
-          supabase.from('daily_data').select('data').or(`id.eq.${CLOUD_KEY},key.eq.${CLOUD_KEY}`).limit(1).maybeSingle()
+          supabase.from('depreciation_settings').select('*').eq('id', 'default').maybeSingle()
         ]);
-
-        const remoteDaily = (!dailyRes.error && dailyRes.data?.data) ? (dailyRes.data.data as Partial<DepreciationStoreData>) : undefined;
 
         const hasNormCats = !catRes.error && Array.isArray(catRes.data) && catRes.data.length > 0;
         const hasNormAssets = !assetRes.error && Array.isArray(assetRes.data) && assetRes.data.length > 0;
@@ -876,38 +900,28 @@ export const depreciationService = {
         const merged: DepreciationStoreData = {
           categories: hasNormCats
             ? (catRes.data as Record<string, unknown>[]).map(mapRowToCategory)
-            : (Array.isArray(remoteDaily?.categories) && remoteDaily.categories.length > 0
-                ? remoteDaily.categories
-                : (local?.categories || [...DEFAULT_CATEGORIES])),
+            : (local?.categories || [...DEFAULT_CATEGORIES]),
           assets: hasNormAssets
             ? (assetRes.data as Record<string, unknown>[]).map(mapRowToAsset)
-            : (Array.isArray(remoteDaily?.assets) ? remoteDaily.assets : (local?.assets || [])),
+            : (!assetRes.error ? [] : (local?.assets || [])),
           transfers: hasNormTransfers
             ? (trRes.data as Record<string, unknown>[]).map(mapRowToTransfer)
-            : (Array.isArray(remoteDaily?.transfers) ? remoteDaily.transfers : (local?.transfers || [])),
+            : (!trRes.error ? [] : (local?.transfers || [])),
           entries: hasNormEntries
             ? (entryRes.data as Record<string, unknown>[]).map(mapRowToEntry)
-            : (Array.isArray(remoteDaily?.entries) ? remoteDaily.entries : (local?.entries || [])),
+            : (!entryRes.error ? [] : (local?.entries || [])),
           vouchers: hasNormVouchers
             ? (vouchRes.data as Record<string, unknown>[]).map(mapRowToVoucher)
-            : (Array.isArray(remoteDaily?.vouchers) ? remoteDaily.vouchers : (local?.vouchers || [])),
+            : (!vouchRes.error ? [] : (local?.vouchers || [])),
           financialYears: hasNormFys
             ? (fyRes.data as Record<string, unknown>[]).map(mapRowToFy)
-            : (Array.isArray(remoteDaily?.financialYears) && remoteDaily.financialYears.length > 0
-                ? remoteDaily.financialYears
-                : (local?.financialYears || [...DEFAULT_FINANCIAL_YEARS])),
+            : (local?.financialYears || [...DEFAULT_FINANCIAL_YEARS]),
           settings: {
             ...DEFAULT_SETTINGS,
             ...(local?.settings || {}),
-            ...(remoteDaily?.settings || {}),
             ...(hasNormSettings ? mapRowToSettings(setRes.data as Record<string, unknown>) : {})
           }
         };
-
-        // If local/daily_data had assets that haven't been pushed to normalized tables yet, backfill silently
-        if (!hasNormAssets && merged.assets.length > 0) {
-          void syncCloudStore(merged);
-        }
 
         writeLocalStore(merged);
         return merged;

@@ -30,6 +30,7 @@ import {
   normalizeBsDate,
   normalizeDuplicateMemberId
 } from '../../services/microFinanceService';
+import { compressProfilePhoto, compressSignaturePhoto } from '../../utils/imageCompression';
 
 export type IdCardTemplateId =
   | 'single-card-official'
@@ -803,21 +804,20 @@ export const MemberIdCardModule: React.FC<MemberIdCardModuleProps> = ({
   const handleSinglePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 2 * 1024 * 1024) {
-      onToast('Photo must be under 2MB.');
+    if (file.size > 5 * 1024 * 1024) {
+      onToast('Photo must be under 5MB.');
       return;
     }
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const dataUrl = String(reader.result || '');
-      setSingleDraft(prev => ({ ...prev, photoUrl: dataUrl }));
-      if (selectedSingleMemberId) {
-        microFinanceService.updateMember(selectedSingleMemberId, { photoUrl: dataUrl });
-        onMembersUpdated(microFinanceService.getMembers());
-        onToast('Member photo updated & saved.');
-      }
-    };
-    reader.readAsDataURL(file);
+    void compressProfilePhoto(file, 480, 0.78)
+      .then(dataUrl => {
+        setSingleDraft(prev => ({ ...prev, photoUrl: dataUrl }));
+        if (selectedSingleMemberId) {
+          microFinanceService.updateMember(selectedSingleMemberId, { photoUrl: dataUrl });
+          onMembersUpdated(microFinanceService.getMembers());
+          onToast('Member photo optimized & saved.');
+        }
+      })
+      .catch(() => onToast('Failed to process photo.'));
     e.target.value = '';
   };
 
@@ -825,18 +825,17 @@ export const MemberIdCardModule: React.FC<MemberIdCardModuleProps> = ({
     const file = e.target.files?.[0];
     const targetId = bulkPhotoTargetIdRef.current;
     if (!file || !targetId) return;
-    if (file.size > 2 * 1024 * 1024) {
-      onToast('Photo must be under 2MB.');
+    if (file.size > 5 * 1024 * 1024) {
+      onToast('Photo must be under 5MB.');
       return;
     }
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const dataUrl = String(reader.result || '');
-      microFinanceService.updateMember(targetId, { photoUrl: dataUrl });
-      onMembersUpdated(microFinanceService.getMembers());
-      onToast('Member photo saved.');
-    };
-    reader.readAsDataURL(file);
+    void compressProfilePhoto(file, 480, 0.78)
+      .then(dataUrl => {
+        microFinanceService.updateMember(targetId, { photoUrl: dataUrl });
+        onMembersUpdated(microFinanceService.getMembers());
+        onToast('Member photo optimized & saved.');
+      })
+      .catch(() => onToast('Failed to process photo.'));
     e.target.value = '';
   };
 
@@ -989,25 +988,24 @@ export const MemberIdCardModule: React.FC<MemberIdCardModuleProps> = ({
       onToast('Signature photo must be under 2MB.');
       return;
     }
-    const reader = new FileReader();
-    reader.onloadend = async () => {
-      const dataUrl = String(reader.result || '');
-      setSignatoryPhotoUrl(dataUrl);
-      try {
-        localStorage.setItem(SIGNATORY_STORAGE_KEY, dataUrl);
-      } catch {
-        // Ignore storage quota errors
-      }
-      const { syncedToCloud } = await microFinanceService.saveIdCardSettingsAsync(
-        buildCurrentSettingsPayload({ signatoryPhotoUrl: dataUrl })
-      );
-      onToast(
-        syncedToCloud
-          ? 'Authorized signatory photo uploaded & saved.'
-          : 'Authorized signatory photo uploaded locally.'
-      );
-    };
-    reader.readAsDataURL(file);
+    void compressSignaturePhoto(file, 480, 220)
+      .then(async dataUrl => {
+        setSignatoryPhotoUrl(dataUrl);
+        try {
+          localStorage.setItem(SIGNATORY_STORAGE_KEY, dataUrl);
+        } catch {
+          // Ignore storage quota errors
+        }
+        const { syncedToCloud } = await microFinanceService.saveIdCardSettingsAsync(
+          buildCurrentSettingsPayload({ signatoryPhotoUrl: dataUrl })
+        );
+        onToast(
+          syncedToCloud
+            ? 'Authorized signatory photo optimized & saved.'
+            : 'Authorized signatory photo optimized locally.'
+        );
+      })
+      .catch(() => onToast('Failed to process signature image.'));
     e.target.value = '';
   };
 

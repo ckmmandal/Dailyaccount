@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import {
   X,
   ShieldCheck,
@@ -6,12 +6,28 @@ import {
   PiggyBank,
   Megaphone,
   FileText,
-  Bell
+  Bell,
+  MessageCircle
 } from 'lucide-react';
 import { LoanInsuranceRecord, Notice, Branch } from '../types';
-import { MFLoanRecord, MFSavingsRecord, resolveSavingMaturityDateBs } from '../services/microFinanceService';
+import { MFLoanRecord, MFSavingsRecord, microFinanceService, resolveSavingMaturityDateBs } from '../services/microFinanceService';
 
 export type DailyAlertCategory = 'bima' | 'loan' | 'saving' | 'notice';
+
+const normalizeNepalWhatsAppPhone = (raw?: string | number | null): string => {
+  const digits = String(raw ?? '').replace(/\D+/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('977') && digits.length >= 12) return digits;
+  if (digits.startsWith('0') && digits.length === 11) return `977${digits.slice(1)}`;
+  if (digits.length === 10 && digits.startsWith('9')) return `977${digits}`;
+  return digits.length >= 10 ? digits : '';
+};
+
+const buildWhatsAppUrl = (phone: string, message: string): string => {
+  const normalized = normalizeNepalWhatsAppPhone(phone);
+  const encoded = encodeURIComponent(message);
+  return normalized ? `https://wa.me/${normalized}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+};
 
 interface DailyAlertViewerModalProps {
   activeCategory: DailyAlertCategory;
@@ -58,6 +74,33 @@ export const DailyAlertViewerModal: React.FC<DailyAlertViewerModalProps> = ({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onClose]);
+
+  const memberMobileMap = useMemo(() => {
+    const map = new Map<string, string>();
+    try {
+      const members = microFinanceService.getMembers();
+      members.forEach(m => {
+        const phone = (m.mobile || '').trim();
+        if (!phone) return;
+        const idKey = String(m.memberId || '').replace(/\s+/g, '').toLowerCase();
+        const accKey = String(m.savingsAccountNo || '').replace(/\s+/g, '').toLowerCase();
+        if (idKey && !map.has(idKey)) map.set(idKey, phone);
+        if (accKey && !map.has(accKey)) map.set(accKey, phone);
+      });
+    } catch {
+      // ignore local lookup error
+    }
+    return map;
+  }, []);
+
+  const resolveMemberPhone = (memberId?: string, accountNo?: string, fallbackPhone?: string): string => {
+    if (fallbackPhone && fallbackPhone.trim()) return fallbackPhone.trim();
+    const idKey = String(memberId || '').replace(/\s+/g, '').toLowerCase();
+    if (idKey && memberMobileMap.has(idKey)) return memberMobileMap.get(idKey) || '';
+    const accKey = String(accountNo || '').replace(/\s+/g, '').toLowerCase();
+    if (accKey && memberMobileMap.has(accKey)) return memberMobileMap.get(accKey) || '';
+    return '';
+  };
 
   const categoryMeta: Record<
     DailyAlertCategory,
@@ -157,10 +200,20 @@ export const DailyAlertViewerModal: React.FC<DailyAlertViewerModalProps> = ({
                         <th className="px-4 py-3.5 text-right">Premium</th>
                         <th className="px-4 py-3.5">Maturity Date (BS)</th>
                         <th className="px-4 py-3.5">Status</th>
+                        <th className="px-4 py-3.5 text-center">Reminder</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {bimaItems.map((rec, idx) => (
+                      {bimaItems.map((rec, idx) => {
+                        const phone = resolveMemberPhone(
+                          rec.memberId,
+                          rec.accountNo,
+                          rec.mobileNo || rec.mobile || rec.phone || rec.contactNo
+                        );
+                        const memberName = rec.memberName || rec.name || 'Sadasya';
+                        const maturityDate = rec.policyExpiryDateBs || rec.insuranceTillDateBs || rec.policyExpiryDate || todayBs;
+                        const waText = `Namaskar ${memberName} ji, Ratauli Saving & Credit Cooperative Ltd. bata janakari: Tapai ko Loan Bima Policy No. ${rec.policyNo || '-'} ko abadhi aaja (${maturityDate}) samapta hundai chha. Kripaya samaymai navikaran/samparka garnuhola. Dhanyabad.`;
+                        return (
                         <tr key={rec.id} className="hover:bg-slate-50/80">
                           <td className="px-4 py-3.5 text-center font-mono tabular-nums font-bold text-slate-500">
                             {idx + 1}
@@ -184,13 +237,26 @@ export const DailyAlertViewerModal: React.FC<DailyAlertViewerModalProps> = ({
                             NPR {(rec.premiumAmount || rec.premium || 0).toLocaleString()}
                           </td>
                           <td className="px-4 py-3.5 font-mono tabular-nums font-semibold text-amber-800 whitespace-nowrap">
-                            {rec.policyExpiryDateBs || rec.insuranceTillDateBs || rec.policyExpiryDate || '—'}
+                            {maturityDate}
                           </td>
                           <td className="px-4 py-3.5 font-semibold text-amber-700 whitespace-nowrap">
                             {rec.status || 'Active'}
                           </td>
+                          <td className="px-4 py-3.5 text-center whitespace-nowrap">
+                            <a
+                              href={buildWhatsAppUrl(phone, waText)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={phone ? `Send WhatsApp reminder to ${phone}` : 'Open WhatsApp with pre-filled message'}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200 font-bold text-[11px] transition-colors"
+                            >
+                              <MessageCircle size={12} />
+                              <span>WhatsApp</span>
+                            </a>
+                          </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -226,10 +292,16 @@ export const DailyAlertViewerModal: React.FC<DailyAlertViewerModalProps> = ({
                         <th className="px-4 py-3.5 text-right">Remaining</th>
                         <th className="px-4 py-3.5">Maturity Date</th>
                         <th className="px-4 py-3.5">Status</th>
+                        <th className="px-4 py-3.5 text-center">Reminder</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {loanItems.map((loan, idx) => (
+                      {loanItems.map((loan, idx) => {
+                        const phone = resolveMemberPhone(loan.memberId, loan.accountNo);
+                        const memberName = loan.name || 'Sadasya';
+                        const maturityDate = loan.maturityDate || todayBs;
+                        const waText = `Namaskar ${memberName} ji, Ratauli Saving & Credit Cooperative Ltd. bata janakari: Tapai ko Rin Khata No. ${loan.accountNo || '-'} (${loan.loanProduct || 'Loan'}) ko bhaakha aaja (${maturityDate}) pugeko chha. Kripaya samaymai shakha ma samparka gari bhuktani garnuhola. Dhanyabad.`;
+                        return (
                         <tr key={loan.id} className="hover:bg-slate-50/80">
                           <td className="px-4 py-3.5 text-center font-mono tabular-nums font-bold text-slate-500">
                             {idx + 1}
@@ -259,13 +331,26 @@ export const DailyAlertViewerModal: React.FC<DailyAlertViewerModalProps> = ({
                             NPR {(loan.remainingAmount ?? 0).toLocaleString()}
                           </td>
                           <td className="px-4 py-3.5 font-mono tabular-nums font-semibold text-emerald-800 whitespace-nowrap">
-                            {loan.maturityDate || '—'}
+                            {maturityDate}
                           </td>
                           <td className="px-4 py-3.5 font-semibold text-emerald-700 whitespace-nowrap">
                             {loan.status || 'ACTIVE'}
                           </td>
+                          <td className="px-4 py-3.5 text-center whitespace-nowrap">
+                            <a
+                              href={buildWhatsAppUrl(phone, waText)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={phone ? `Send WhatsApp reminder to ${phone}` : 'Open WhatsApp with pre-filled message'}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200 font-bold text-[11px] transition-colors"
+                            >
+                              <MessageCircle size={12} />
+                              <span>WhatsApp</span>
+                            </a>
+                          </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -300,10 +385,16 @@ export const DailyAlertViewerModal: React.FC<DailyAlertViewerModalProps> = ({
                         <th className="px-4 py-3.5 text-right">Amount</th>
                         <th className="px-4 py-3.5">Maturity Date (BS)</th>
                         <th className="px-4 py-3.5">Status</th>
+                        <th className="px-4 py-3.5 text-center">Reminder</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {savingItems.map((sav, idx) => (
+                      {savingItems.map((sav, idx) => {
+                        const phone = resolveMemberPhone(sav.memberId, sav.accountNo);
+                        const memberName = sav.name || 'Sadasya';
+                        const maturityDate = resolveSavingMaturityDateBs(sav) || sav.maturityDateBs || todayBs;
+                        const waText = `Namaskar ${memberName} ji, Ratauli Saving & Credit Cooperative Ltd. bata janakari: Tapai ko Bachat Khata No. ${sav.accountNo || '-'} (${sav.savingType || 'Saving'}) ko abadhi aaja (${maturityDate}) pura bhayeko chha. Kripaya shakha ma samparka garnuhola. Dhanyabad.`;
+                        return (
                         <tr key={sav.id} className="hover:bg-slate-50/80">
                           <td className="px-4 py-3.5 text-center font-mono tabular-nums font-bold text-slate-500">
                             {idx + 1}
@@ -330,13 +421,26 @@ export const DailyAlertViewerModal: React.FC<DailyAlertViewerModalProps> = ({
                             NPR {(sav.amount || 0).toLocaleString()}
                           </td>
                           <td className="px-4 py-3.5 font-mono tabular-nums font-semibold text-teal-800 whitespace-nowrap">
-                            {resolveSavingMaturityDateBs(sav) || sav.maturityDateBs || '—'}
+                            {maturityDate}
                           </td>
                           <td className="px-4 py-3.5 font-semibold text-teal-700 whitespace-nowrap">
                             {sav.status || 'MATURED'}
                           </td>
+                          <td className="px-4 py-3.5 text-center whitespace-nowrap">
+                            <a
+                              href={buildWhatsAppUrl(phone, waText)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={phone ? `Send WhatsApp reminder to ${phone}` : 'Open WhatsApp with pre-filled message'}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200 font-bold text-[11px] transition-colors"
+                            >
+                              <MessageCircle size={12} />
+                              <span>WhatsApp</span>
+                            </a>
+                          </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

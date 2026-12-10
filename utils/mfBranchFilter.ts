@@ -18,9 +18,14 @@ export const INS_BRANCH_SCOPE_PREFIX = 'ins_branch_scope:';
 export const INS_BRANCH_SCOPE_ALL = 'ins_branch_scope:all';
 export const INS_BRANCH_SCOPE_LOGIN_ONLY = 'ins_branch_scope:login_only';
 
+export const ALERTS_BRANCH_SCOPE_PREFIX = 'alerts_branch_scope:';
+export const ALERTS_BRANCH_SCOPE_ALL = 'alerts_branch_scope:all';
+export const ALERTS_BRANCH_SCOPE_LOGIN_ONLY = 'alerts_branch_scope:login_only';
+
 export type UserMfBranchAccessMode = 'login_only' | 'all' | 'selected';
 export type UserMfBranchOverrideMode = 'inherit_role' | 'login_only' | 'all' | 'selected';
 export type UserInsBranchOverrideMode = 'inherit_role' | 'login_only' | 'all' | 'selected';
+export type UserAlertsBranchOverrideMode = 'inherit_role' | 'login_only' | 'all' | 'selected';
 
 export interface UserMfBranchAccess {
   mode: UserMfBranchAccessMode;
@@ -441,6 +446,171 @@ export const getInsuranceBranchAccessSummary = (
       return { label: `Ins: ${b?.name || parsed.explicitBranchKeys[0]}`, isAll: false };
     }
     return { label: `Ins: ${parsed.explicitBranchKeys.length} Branches`, isAll: false };
+  }
+  return null;
+};
+
+const extractAlertsScopeTokens = (perms?: string[] | null): string[] =>
+  (Array.isArray(perms) ? perms : [])
+    .filter((p): p is string => typeof p === 'string' && p.toLowerCase().startsWith(ALERTS_BRANCH_SCOPE_PREFIX))
+    .map(p => p.slice(ALERTS_BRANCH_SCOPE_PREFIX.length).trim().toLowerCase())
+    .filter(Boolean);
+
+/**
+ * Parses Header Alerts (Bima Maturity, Loan Maturity, Saving Maturity) branch access scope.
+ * Defaults strictly to 'login_only' (user's own default/logged-in branch) unless explicitly granted
+ * 'alerts_branch_scope:all' or 'alerts_branch_scope:<branchKey>' on User or Role.
+ */
+export const parseUserAlertsBranchAccess = (
+  userPermissions?: string[] | null,
+  rolePermissions?: string[] | null,
+  loggedInBranchKey?: string,
+  branches: Branch[] = []
+): UserMfBranchAccess => {
+  const userTokens = extractAlertsScopeTokens(userPermissions);
+  const roleTokens = extractAlertsScopeTokens(rolePermissions);
+  const activeTokens = userTokens.length > 0 ? userTokens : roleTokens;
+  const normalizedLoginKey = resolveCanonicalBranchKey(loggedInBranchKey, branches);
+
+  if (activeTokens.includes('login_only')) {
+    return {
+      mode: 'login_only',
+      allowedBranchKeys: normalizedLoginKey ? [normalizedLoginKey] : [],
+      explicitBranchKeys: [],
+      canSwitchViewBranch: false
+    };
+  }
+
+  if (activeTokens.includes('all')) {
+    return {
+      mode: 'all',
+      allowedBranchKeys: [],
+      explicitBranchKeys: [],
+      canSwitchViewBranch: true
+    };
+  }
+
+  const explicitKeys = Array.from(
+    new Set(
+      activeTokens
+        .map(tok => resolveCanonicalBranchKey(tok, branches))
+        .filter(Boolean)
+    )
+  );
+
+  if (explicitKeys.length > 0) {
+    const allowedSet = new Set<string>(explicitKeys);
+    if (normalizedLoginKey) allowedSet.add(normalizedLoginKey);
+    const allowedBranchKeys = Array.from(allowedSet);
+    return {
+      mode: 'selected',
+      allowedBranchKeys,
+      explicitBranchKeys: explicitKeys,
+      canSwitchViewBranch:
+        allowedBranchKeys.length > 1 ||
+        (allowedBranchKeys.length === 1 && allowedBranchKeys[0] !== normalizedLoginKey)
+    };
+  }
+
+  return {
+    mode: 'login_only',
+    allowedBranchKeys: normalizedLoginKey ? [normalizedLoginKey] : [],
+    explicitBranchKeys: [],
+    canSwitchViewBranch: false
+  };
+};
+
+/**
+ * Parses a user's explicit Header Alerts branch override state for Admin Center -> User Management.
+ */
+export const parseUserAlertsOverride = (
+  userPermissions?: string[] | null,
+  branches: Branch[] = []
+): { mode: UserAlertsBranchOverrideMode; explicitBranchKeys: string[] } => {
+  const userTokens = extractAlertsScopeTokens(userPermissions);
+  if (userTokens.length === 0) {
+    return { mode: 'inherit_role', explicitBranchKeys: [] };
+  }
+  if (userTokens.includes('login_only')) {
+    return { mode: 'login_only', explicitBranchKeys: [] };
+  }
+  if (userTokens.includes('all')) {
+    return { mode: 'all', explicitBranchKeys: [] };
+  }
+  const explicitKeys = Array.from(
+    new Set(userTokens.map(tok => resolveCanonicalBranchKey(tok, branches)).filter(Boolean))
+  );
+  if (explicitKeys.length > 0) {
+    return { mode: 'selected', explicitBranchKeys: explicitKeys };
+  }
+  return { mode: 'inherit_role', explicitBranchKeys: [] };
+};
+
+/**
+ * Applies Header Alerts branch scope tokens to a Role or User permissions array while keeping unrelated permissions intact.
+ */
+export const applyAlertsBranchAccessToPermissions = (
+  existingPermissions: string[] | undefined | null,
+  mode: UserAlertsBranchOverrideMode,
+  selectedBranchIds: string[] = [],
+  branches: Branch[] = [],
+  storeExplicitLoginOnly: boolean = false
+): string[] => {
+  const cleaned = (Array.isArray(existingPermissions) ? existingPermissions : []).filter(
+    p => typeof p === 'string' && !p.toLowerCase().startsWith(ALERTS_BRANCH_SCOPE_PREFIX)
+  );
+
+  if (mode === 'inherit_role') {
+    return cleaned;
+  }
+
+  if (mode === 'login_only') {
+    return storeExplicitLoginOnly ? [...cleaned, ALERTS_BRANCH_SCOPE_LOGIN_ONLY] : cleaned;
+  }
+
+  if (mode === 'all') {
+    return [...cleaned, ALERTS_BRANCH_SCOPE_ALL];
+  }
+
+  if (mode === 'selected') {
+    const canonicalKeys = Array.from(
+      new Set(
+        selectedBranchIds
+          .map(id => resolveCanonicalBranchKey(id, branches))
+          .filter(Boolean)
+      )
+    );
+    if (canonicalKeys.length === 0) {
+      return storeExplicitLoginOnly ? [...cleaned, ALERTS_BRANCH_SCOPE_LOGIN_ONLY] : cleaned;
+    }
+    return [...cleaned, ...canonicalKeys.map(k => `${ALERTS_BRANCH_SCOPE_PREFIX}${k}`)];
+  }
+
+  return cleaned;
+};
+
+/**
+ * Short display badge summary for Header Alerts branch access (User table or Role header).
+ */
+export const getAlertsBranchAccessSummary = (
+  userPermissions?: string[] | null,
+  rolePermissions?: string[] | null,
+  branches: Branch[] = []
+): { label: string; isAll: boolean; isRestrictedOverride?: boolean } | null => {
+  const userTokens = extractAlertsScopeTokens(userPermissions);
+  if (userTokens.includes('login_only')) {
+    return { label: 'Alerts: Own Branch Only', isAll: false, isRestrictedOverride: true };
+  }
+  const parsed = parseUserAlertsBranchAccess(userPermissions, rolePermissions, undefined, branches);
+  if (parsed.mode === 'all') {
+    return { label: 'Alerts: All Branches', isAll: true };
+  }
+  if (parsed.mode === 'selected' && parsed.explicitBranchKeys.length > 0) {
+    if (parsed.explicitBranchKeys.length === 1) {
+      const b = findMatchingBranch(parsed.explicitBranchKeys[0], branches);
+      return { label: `Alerts: ${b?.name || parsed.explicitBranchKeys[0]}`, isAll: false };
+    }
+    return { label: `Alerts: ${parsed.explicitBranchKeys.length} Branches`, isAll: false };
   }
   return null;
 };

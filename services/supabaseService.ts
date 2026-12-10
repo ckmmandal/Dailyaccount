@@ -8,7 +8,9 @@ import {
   OfficeExpenseRecord, BranchFixedExpenseConfig, SavedOfficeExpenseSheet,
   ChatMessage, AttendanceRecord,
   BoardCategory, BoardMember, BoardAllowanceSheet, BoardDesignation,
-  AppHoliday, BranchOperationalStatus, RemittanceCompany
+  AppHoliday, BranchOperationalStatus, RemittanceCompany,
+  VaultTransaction, OfficeAccountEntry, RemittanceEntry,
+  OtherAdjustmentEntry, ReceivablePayableEntry
 } from '../types';
 
 import { deduplicateEmployees } from './nameMatcher';
@@ -1683,16 +1685,83 @@ export const supabaseService = {
         return merged.filter(n => (n.branchId || 'main') === branchId || n.branchId === 'all');
       }
       return merged;
-    }, { ttlMs: 45000, fallbackLocalKey: 'notices' });
+    }, { ttlMs: 300000, fallbackLocalKey: 'notices' });
+  },
+  // Lightweight Notice metadata fetch (excludes heavy base64 attachment_url & content JSON) for daily alerts/badges
+  async getNoticeSummaries(branchId?: string, options?: { localOnly?: boolean }): Promise<Notice[]> {
+    const targetNorm = normalizeBranchId(branchId);
+    const filterByBranch = (items: Notice[]) =>
+      branchId ? items.filter(n => (n.branchId || 'main') === branchId || n.branchId === 'all') : items;
+
+    if (options?.localOnly) {
+      return filterByBranch(getLocalDB<Notice[]>('notices', []));
+    }
+
+    return fetchWithCache(`notice_summaries_${targetNorm}`, async () => {
+      try {
+        let query = supabase
+          .from('notices')
+          .select('id, title, description, date, attachment_name, attachment_type, type, status, branch_id, created_at');
+        if (branchId) {
+          query = query.or(`branch_id.eq.${branchId},branch_id.is.null,branch_id.eq.main`);
+        }
+        const { data, error } = await query;
+        if (error) {
+          // If schema lacks some metadata columns, fall back to local cache or full getNotices once
+          const localCached = getLocalDB<Notice[]>('notices', []);
+          if (localCached.length > 0) return filterByBranch(localCached);
+          return this.getNotices(branchId);
+        }
+
+        const localById = new Map<string, Notice>();
+        getLocalDB<Notice[]>('notices', []).forEach(n => {
+          if (n?.id) localById.set(n.id, n);
+        });
+
+        const mapped: Notice[] = (data || []).map((n: Record<string, unknown>) => {
+          let parsedCreatedAt = Date.now();
+          if (n.created_at) {
+            if (!isNaN(Number(n.created_at))) {
+              parsedCreatedAt = Number(n.created_at);
+            } else {
+              const dt = new Date(String(n.created_at)).getTime();
+              if (!isNaN(dt)) parsedCreatedAt = dt;
+            }
+          }
+          const existingLocal = localById.get(String(n.id));
+          return {
+            id: String(n.id),
+            title: String(n.title || ''),
+            date: String(n.date || existingLocal?.date || new NepaliDate(new Date(parsedCreatedAt)).format('YYYY-MM-DD')),
+            description: String(n.description || existingLocal?.description || ''),
+            attachmentUrl: existingLocal?.attachmentUrl,
+            attachmentName: n.attachment_name ? String(n.attachment_name) : existingLocal?.attachmentName,
+            attachmentType: (n.attachment_type || n.type || existingLocal?.attachmentType) as Notice['attachmentType'],
+            status: (n.status || 'Active') as 'Active' | 'Archived',
+            branchId: String(n.branch_id || 'main'),
+            createdAt: parsedCreatedAt
+          };
+        });
+
+        return filterByBranch(mapped.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)));
+      } catch {
+        return filterByBranch(getLocalDB<Notice[]>('notices', []));
+      }
+    }, { ttlMs: 300000, fallbackLocalKey: 'notices' });
   },
   async saveNotice(notice: Notice) {
     invalidateMemoryCache('notices');
-    const payload = {
+    invalidateMemoryCache('notice_summaries');
+    // Compact metadata payload without duplicating heavy base64 attachmentUrl when attachment_url column is used
+    const compactPayload = {
       description: notice.description,
       date: notice.date,
-      attachmentUrl: notice.attachmentUrl,
       attachmentName: notice.attachmentName,
       attachmentType: notice.attachmentType
+    };
+    const fullFallbackPayload = {
+      ...compactPayload,
+      attachmentUrl: notice.attachmentUrl
     };
     const finalBranchId = await this.verifyAndGetBranchId(notice.branchId).catch(() => notice.branchId || 'main');
     
@@ -1701,11 +1770,11 @@ export const supabaseService = {
     const updated = [notice, ...local.filter(n => n.id !== notice.id)];
     saveLocalDB('notices', updated);
 
-    // Attempt 1: All columns including direct fields, JSON content, numeric created_at
+    // Attempt 1: All columns including direct fields, compact JSON content (no duplicate base64), numeric created_at
     let { error } = await supabase.from('notices').upsert({
       id: notice.id,
       title: notice.title,
-      content: JSON.stringify(payload),
+      content: JSON.stringify(compactPayload),
       description: notice.description || '',
       date: notice.date || '',
       attachment_url: notice.attachmentUrl || null,
@@ -1724,7 +1793,7 @@ export const supabaseService = {
     ({ error } = await supabase.from('notices').upsert({
       id: notice.id,
       title: notice.title,
-      content: JSON.stringify(payload),
+      content: JSON.stringify(compactPayload),
       description: notice.description || '',
       date: notice.date || '',
       attachment_url: notice.attachmentUrl || null,
@@ -1743,7 +1812,7 @@ export const supabaseService = {
     ({ error } = await supabase.from('notices').upsert({
       id: notice.id,
       title: notice.title,
-      content: JSON.stringify(payload),
+      content: JSON.stringify(compactPayload),
       description: notice.description || '',
       date: notice.date || '',
       attachment_url: notice.attachmentUrl || null,
@@ -1756,11 +1825,11 @@ export const supabaseService = {
     if (!error) return;
     console.warn("Notice upsert 3 warning, trying fallback 4:", error.message);
 
-    // Attempt 4: Minimal fields
+    // Attempt 4: Minimal fields (only include attachmentUrl in content when dedicated attachment_url column unavailable)
     ({ error } = await supabase.from('notices').upsert({
       id: notice.id,
       title: notice.title,
-      content: JSON.stringify(payload)
+      content: JSON.stringify(fullFallbackPayload)
     }));
 
     if (error) {
@@ -1770,6 +1839,7 @@ export const supabaseService = {
   },
   async deleteNotice(id: string) {
     invalidateMemoryCache('notices');
+    invalidateMemoryCache('notice_summaries');
     const local = getLocalDB<Notice[]>('notices', []);
     saveLocalDB('notices', local.filter(n => n.id !== id));
     try {
@@ -1850,23 +1920,6 @@ export const supabaseService = {
       }
     } catch (e) {
       console.warn("Error fetching remote popup notices:", e);
-    }
-
-    // 2. Also check daily_data store for backup
-    try {
-      const { data: storeData } = await supabase.from('daily_data').select('data').eq('id', 'POPUP_NOTICES_STORE').maybeSingle();
-      if (storeData?.data?.notices && Array.isArray(storeData.data.notices)) {
-        storeData.data.notices.forEach((p: PopupNotice) => {
-          const existing = map.get(p.id);
-          map.set(p.id, {
-            ...p,
-            imageUrl: cleanImg(p.imageUrl) || cleanImg(existing?.imageUrl),
-            imageName: p.imageName || existing?.imageName
-          });
-        });
-      }
-    } catch {
-      // Ignore fallback store errors
     }
 
     const merged = Array.from(map.values()).sort((a, b) => {
@@ -1959,18 +2012,6 @@ export const supabaseService = {
       console.warn("Supabase popup notice sync fallback to local storage:", e);
     }
 
-    // Dual-save into daily_data table to ensure persistence
-    try {
-      await supabase.from('daily_data').upsert({
-        id: 'POPUP_NOTICES_STORE',
-        date: '2099-12-31',
-        branch_id: 'main',
-        data: { notices: updated }
-      });
-    } catch (e) {
-      console.warn("daily_data popup notices store upsert error:", e);
-    }
-
     try {
       window.dispatchEvent(new CustomEvent('saccos_popup_notice_updated', { detail: notice }));
     } catch {
@@ -1986,16 +2027,6 @@ export const supabaseService = {
       await supabase.from('notices').delete().eq('id', id);
     } catch (e) {
       console.warn("Failed to delete popup notice remotely:", e);
-    }
-    try {
-      await supabase.from('daily_data').upsert({
-        id: 'POPUP_NOTICES_STORE',
-        date: '2099-12-31',
-        branch_id: 'main',
-        data: { notices: updated }
-      });
-    } catch {
-      // Ignore store upsert errors on delete
     }
     try {
       window.dispatchEvent(new CustomEvent('saccos_popup_notice_updated', { detail: { id, deleted: true } }));
@@ -2210,24 +2241,7 @@ export const supabaseService = {
     const targetNorm = normalizeBranchId(branchId);
     return fetchWithCache(`employees_${targetNorm}`, async () => {
       try {
-        // Fetch employees fast and individual KYC records in parallel; guard slow KYC payload so employees never timeout
-        const safeIndKycPromise = Promise.race([
-          supabase
-            .from('settings')
-            .select('id, data')
-            .like('id', 'employee_kyc_%')
-            .neq('id', 'employee_kyc_store'),
-          new Promise<{ data: null; error: null }>(resolve =>
-            setTimeout(() => resolve({ data: null, error: null }), 18000)
-          )
-        ]).catch(() => ({ data: null, error: null }));
-
-        const [empRes, indKycRes] = await Promise.all([
-          supabase.from('employees').select('*'),
-          safeIndKycPromise
-        ]);
-
-        const { data, error } = empRes;
+        const { data, error } = await supabase.from('employees').select('*');
         if (error) {
           console.warn("Supabase employees table query warning:", error.message);
         }
@@ -2240,39 +2254,10 @@ export const supabaseService = {
           }
         });
 
-        // Fetch rich KYC details & document attachments stored in Supabase settings
-        let kycMap: Record<string, any> = {};
-        const kycByCodeMap: Record<string, any> = {};
-
-        // 1. Process individual employee KYC records
-        if (indKycRes?.data && Array.isArray(indKycRes.data)) {
-          indKycRes.data.forEach(rec => {
-            if (rec.id && rec.data && rec.id !== 'employee_kyc_store') {
-              const eId = rec.id.replace('employee_kyc_', '');
-              kycMap[eId] = rec.data;
-              if (rec.data.employeeCode) {
-                kycByCodeMap[String(rec.data.employeeCode)] = rec.data;
-              }
-            }
-          });
-        }
-
-        // 2. Fallback to aggregated employee_kyc_store only if individual records are missing
-        if (Object.keys(kycMap).length === 0) {
-          try {
-            const { data: kycRecord } = await supabase.from('settings').select('data').eq('id', 'employee_kyc_store').maybeSingle();
-            if (kycRecord?.data && typeof kycRecord.data === 'object') {
-              kycMap = { ...kycRecord.data };
-            }
-          } catch (e) {
-            console.warn("Could not fetch employee_kyc_store from Supabase:", e);
-          }
-        }
-
         const employees = (data || []).map(e => {
-          const rawKyc = kycMap[e.id] || (e.employee_code ? kycByCodeMap[String(e.employee_code)] : {}) || {};
-          // Always preserve saved KYC & switch state (hasSSF, hasPF, hasGratuity, hasMedical, daType, etc.)
-          // Do not discard rawKyc on updated_at skew since employees row may carry legacy false/None defaults
+          const rawKyc = (e.kyc_details && typeof e.kyc_details === 'object')
+            ? (e.kyc_details as Partial<Employee> & Record<string, unknown>)
+            : ({} as Partial<Employee> & Record<string, unknown>);
           const extraKyc = rawKyc;
           const fallbackKyc = rawKyc;
 
@@ -2382,27 +2367,14 @@ export const supabaseService = {
             expLeavingDate: fallbackKyc.expLeavingDate || e.exp_leaving_date,
             reportingManager: fallbackKyc.reportingManager || e.reporting_manager,
             workLocation: fallbackKyc.workLocation || e.work_location,
-            docsCitizenship: fallbackKyc.docsCitizenship || fallbackKyc.citizenshipFrontUrl || e.citizenship_front_url,
-            docsNid: fallbackKyc.docsNid,
-            docsPan: fallbackKyc.docsPan,
-            docsEducation: fallbackKyc.docsEducation,
-            docsExperience: fallbackKyc.docsExperience,
-            docsContract: fallbackKyc.docsContract
+            docsCitizenship: (fallbackKyc.docsCitizenship as string | undefined) || (fallbackKyc.citizenshipFrontUrl as string | undefined) || e.docs_citizenship || e.citizenship_front_url,
+            docsNid: (fallbackKyc.docsNid as string | undefined) || e.docs_nid,
+            docsPan: (fallbackKyc.docsPan as string | undefined) || e.docs_pan,
+            docsEducation: (fallbackKyc.docsEducation as string | undefined) || e.docs_education,
+            docsExperience: (fallbackKyc.docsExperience as string | undefined) || e.docs_experience,
+            docsContract: (fallbackKyc.docsContract as string | undefined) || e.docs_contract
           };
           return normalizeEmployeePayrollFields(mappedEmp);
-        });
-
-        // Also check if there are employees in kycMap that were not in employees table
-        Object.entries(kycMap).forEach(([kId, kData]) => {
-          if (kData && typeof kData === 'object' && kData.fullName && !kData.deleted) {
-            const exists = employees.some(e => e.id === kId || (kData.id && e.id === kData.id));
-            if (!exists) {
-              employees.push(normalizeEmployeePayrollFields({
-                ...kData,
-                id: kData.id || kId
-              }));
-            }
-          }
         });
         const local = getLocalDB<Employee[]>('employees', []);
         const map = new Map<string, Employee>();
@@ -2454,7 +2426,7 @@ export const supabaseService = {
         }
         return merged;
       }
-    }, { ttlMs: 60000, timeoutMs: 30000, fallbackLocalKey: 'employees' });
+    }, { ttlMs: 300000, timeoutMs: 30000, fallbackLocalKey: 'employees' });
   },
   async syncAllMasterEmployees(): Promise<Employee[]> {
     invalidateMemoryCache('employees');
@@ -2541,12 +2513,21 @@ export const supabaseService = {
       citizenship_front_url: empToSave.citizenshipFrontUrl,
       citizenship_back_url: empToSave.citizenshipBackUrl,
       father_name: empToSave.fatherName,
+      father_name_nepali: empToSave.fatherNameNepali,
       mother_name: empToSave.motherName,
+      mother_name_nepali: empToSave.motherNameNepali,
       grandfather_name: empToSave.grandfatherName,
+      grandfather_name_nepali: empToSave.grandfatherNameNepali,
       spouse_name: empToSave.spouseName,
+      spouse_name_nepali: empToSave.spouseNameNepali,
+      previous_name: empToSave.previousName,
+      previous_name_nepali: empToSave.previousNameNepali,
       dob_bs: empToSave.dobBs,
+      nationality: empToSave.nationality || 'Nepali',
       permanent_address: empToSave.permanentAddress,
+      permanent_address_nepali: empToSave.permanentAddressNepali,
       temporary_address: empToSave.temporaryAddress,
+      temporary_address_nepali: empToSave.temporaryAddressNepali,
       bank_name: empToSave.bankName,
       bank_account_no: empToSave.bankAccountNo,
       account_holder_name: empToSave.accountHolderName,
@@ -2555,9 +2536,27 @@ export const supabaseService = {
       designation_nepali: empToSave.designationNepali,
       department_nepali: empToSave.departmentNepali,
       emergency_contact: empToSave.emergencyContact,
+      emergency_relation: empToSave.emergencyRelation,
       emergency_phone: empToSave.emergencyPhone,
+      emergency_address: empToSave.emergencyAddress,
       blood_group: empToSave.bloodGroup,
-      qualification: empToSave.qualification
+      qualification: empToSave.qualification,
+      institution: empToSave.institution,
+      passed_year: empToSave.passedYear,
+      previous_employer: empToSave.previousEmployer,
+      previous_designation: empToSave.previousDesignation,
+      total_experience: empToSave.totalExperience,
+      exp_joining_date: empToSave.expJoiningDate,
+      exp_leaving_date: empToSave.expLeavingDate,
+      reporting_manager: empToSave.reportingManager,
+      work_location: empToSave.workLocation,
+      docs_citizenship: empToSave.docsCitizenship || empToSave.citizenshipFrontUrl,
+      docs_nid: empToSave.docsNid,
+      docs_pan: empToSave.docsPan,
+      docs_education: empToSave.docsEducation,
+      docs_experience: empToSave.docsExperience,
+      docs_contract: empToSave.docsContract,
+      kyc_details: empToSave
     };
 
     // Save locally first
@@ -2593,127 +2592,77 @@ export const supabaseService = {
       // ignore local sync notice
     }
 
-    // Persist to Supabase in parallel:
-    // A. Upsert to 'employees' table (skipping any previously detected missing schema columns)
-    // B. Persist individual employee KYC bundle into Supabase 'settings' under 'employee_kyc_${empId}'
-    const upsertEmployeesTable = async () => {
-      try {
-        const payloadToUpsert: Record<string, any> = { ...validDbPayload };
-        knownMissingEmployeeColumns.forEach(col => {
-          delete payloadToUpsert[col];
-        });
-        let savedFullRow = false;
-        for (let attempt = 0; attempt < 20; attempt++) {
-          const { error: dbError } = await supabase.from('employees').upsert(payloadToUpsert);
-          if (!dbError) {
-            savedFullRow = true;
-            break;
-          }
-          const colMatch = dbError.message?.match(/Could not find the '([^']+)' column|column "([^"]+)" of relation/i);
-          const missingCol = colMatch?.[1] || colMatch?.[2];
-          if (missingCol && missingCol in payloadToUpsert) {
-            knownMissingEmployeeColumns.add(missingCol);
-            delete payloadToUpsert[missingCol];
-            continue;
-          }
-          console.warn('Supabase employees upsert warning, retrying with core columns:', dbError.message);
+    // Persist directly to dedicated 'employees' table only (with automatic stripping of any missing legacy columns)
+    try {
+      const payloadToUpsert: Record<string, unknown> = { ...validDbPayload };
+      knownMissingEmployeeColumns.forEach(col => {
+        delete payloadToUpsert[col];
+      });
+      let savedFullRow = false;
+      for (let attempt = 0; attempt < 25; attempt++) {
+        const { error: dbError } = await supabase.from('employees').upsert(payloadToUpsert);
+        if (!dbError) {
+          savedFullRow = true;
           break;
         }
-        if (!savedFullRow) {
-          const basePayload = {
-            id: empId,
-            full_name: empToSave.fullName,
-            employee_code: empToSave.employeeCode,
-            mobile: empToSave.mobile,
-            email: empToSave.email,
-            department: empToSave.department,
-            branch_id: (empToSave.branchId && empToSave.branchId.trim() !== '') ? empToSave.branchId : null,
-            designation: empToSave.designation,
-            joined_date: empToSave.joinedDate,
-            basic_salary: empToSave.basicSalary,
-            status: empToSave.status || 'Active',
-            pan_no: empToSave.panNo,
-            photo_url: empToSave.photoUrl,
-            gender: empToSave.gender || 'Male',
-            marital_status: empToSave.maritalStatus || 'Single',
-            employment_type: empToSave.employmentType || 'Permanent'
-          };
-          const { error: baseError } = await supabase.from('employees').upsert(basePayload);
-          if (baseError) {
-            console.warn('Supabase employees base upsert warning:', baseError.message);
-          }
+        const colMatch = dbError.message?.match(/Could not find the '([^']+)' column|column "([^"]+)" of relation/i);
+        const missingCol = colMatch?.[1] || colMatch?.[2];
+        if (missingCol && missingCol in payloadToUpsert) {
+          knownMissingEmployeeColumns.add(missingCol);
+          delete payloadToUpsert[missingCol];
+          continue;
         }
-      } catch (dbEx) {
-        console.warn('Failed to upsert to Supabase employees table:', dbEx);
+        console.warn('Supabase employees upsert warning, retrying with core columns:', dbError.message);
+        break;
       }
-    };
-
-    const upsertIndividualKyc = async () => {
-      try {
-        const { error: indError } = await supabase.from('settings').upsert({
-          id: `employee_kyc_${empId}`,
-          data: empToSave,
-          updated_at: nowIso
-        });
-        if (indError) {
-          console.warn(`Supabase employee_kyc_${empId} upsert warning:`, indError.message);
-        }
-      } catch (indEx) {
-        console.warn(`Failed to save employee_kyc_${empId}:`, indEx);
-      }
-    };
-
-    await Promise.all([upsertEmployeesTable(), upsertIndividualKyc()]);
-
-    // C. Maintain aggregated 'employee_kyc_store' asynchronously in background without blocking save UI
-    void (async () => {
-      try {
-        const { data: storeData } = await supabase.from('settings').select('data').eq('id', 'employee_kyc_store').maybeSingle();
-        const currentStore = (storeData?.data && typeof storeData.data === 'object') ? storeData.data : {};
-        currentStore[empId] = {
-          ...empToSave,
-          updatedAt: nowIso
+      if (!savedFullRow) {
+        const basePayload = {
+          id: empId,
+          full_name: empToSave.fullName,
+          employee_code: empToSave.employeeCode,
+          mobile: empToSave.mobile,
+          email: empToSave.email,
+          department: empToSave.department,
+          branch_id: (empToSave.branchId && empToSave.branchId.trim() !== '') ? empToSave.branchId : null,
+          designation: empToSave.designation,
+          joined_date: empToSave.joinedDate,
+          basic_salary: empToSave.basicSalary,
+          status: empToSave.status || 'Active',
+          pan_no: empToSave.panNo,
+          photo_url: empToSave.photoUrl,
+          gender: empToSave.gender || 'Male',
+          marital_status: empToSave.maritalStatus || 'Single',
+          employment_type: empToSave.employmentType || 'Permanent'
         };
-        await supabase.from('settings').upsert({
-          id: 'employee_kyc_store',
-          data: currentStore,
-          updated_at: nowIso
-        });
-      } catch (_) {}
-    })();
+        const { error: baseError } = await supabase.from('employees').upsert(basePayload);
+        if (baseError) {
+          console.warn('Supabase employees base upsert warning:', baseError.message);
+        }
+      }
+    } catch (dbEx) {
+      console.warn('Failed to upsert to Supabase employees table:', dbEx);
+    }
 
     try {
       window.dispatchEvent(new Event('employeesUpdated'));
-    } catch (e) {}
+    } catch (_e) {
+      // ignore
+    }
   },
   async deleteEmployee(id: string) {
     const local = getLocalDB<Employee[]>('employees', []);
     saveLocalDB('employees', local.filter(e => e.id !== id));
     try {
       window.dispatchEvent(new Event('employeesUpdated'));
-    } catch (e) {}
+    } catch (_e) {
+      // ignore
+    }
     try {
       const { error } = await supabase.from('employees').delete().eq('id', id);
       if (error) throw error;
     } catch (e) {
       console.warn("Failed to delete employee from Supabase, deleted locally:", e);
     }
-    // Clean up individual KYC record
-    try {
-      await supabase.from('settings').delete().eq('id', `employee_kyc_${id}`);
-    } catch (e) {}
-    // Also clean up from aggregated employee_kyc_store
-    try {
-      const { data: storeData } = await supabase.from('settings').select('data').eq('id', 'employee_kyc_store').maybeSingle();
-      if (storeData?.data && storeData.data[id]) {
-        delete storeData.data[id];
-        await supabase.from('settings').upsert({
-          id: 'employee_kyc_store',
-          data: storeData.data,
-          updated_at: new Date().toISOString()
-        });
-      }
-    } catch (e) {}
     // Clean up associated payroll records
     try {
       await supabase.from('payroll_records').delete().eq('employee_id', id);
@@ -3621,44 +3570,35 @@ export const supabaseService = {
     }
   },
 
-  // Branches
+  // Branches (dedicated 'branches' table only)
   async getBranches(): Promise<Branch[]> {
     return fetchWithCache('branches', async () => {
       try {
-        const [{ data, error }, metaRes] = await Promise.all([
-          supabase.from('branches').select('*').order('created_at', { ascending: true }),
-          supabase.from('settings').select('data').eq('id', 'saccos_branches_meta').maybeSingle()
-        ]);
+        const { data, error } = await supabase.from('branches').select('*').order('created_at', { ascending: true });
         if (error) throw error;
 
-        const metaMap = new Map<string, Partial<Branch>>();
-        if (metaRes?.data?.data && Array.isArray(metaRes.data.data)) {
-          (metaRes.data.data as Branch[]).forEach(mb => {
-            if (mb?.id) metaMap.set(mb.id, mb);
-          });
-        }
         const localSaved = getLocalDB<Branch[]>('branches', []);
         const localMap = new Map<string, Branch>();
         (Array.isArray(localSaved) ? localSaved : []).forEach(lb => {
           if (lb?.id) localMap.set(lb.id, lb);
         });
 
-        const parsed: Branch[] = (data || []).map((b: any) => {
-          const meta = metaMap.get(b.id) || {};
-          const loc = localMap.get(b.id) || ({} as Partial<Branch>);
+        const parsed: Branch[] = (data || []).map((b: Record<string, unknown>) => {
+          const bId = String(b.id || '');
+          const loc = localMap.get(bId) || ({} as Partial<Branch>);
           return {
-            id: b.id,
-            name: b.name,
-            nameNp: b.name_np || b.nameNp || meta.nameNp || loc.nameNp || '',
-            code: b.code,
-            codeNp: b.code_np || b.codeNp || meta.codeNp || loc.codeNp || '',
-            location: b.location,
-            locationNp: b.location_np || b.locationNp || meta.locationNp || loc.locationNp || '',
-            branchType: b.branch_type || b.branchType || meta.branchType || loc.branchType || (b.id === 'main' ? 'Head Office' : 'Branch Office'),
-            branchTypeNp: b.branch_type_np || b.branchTypeNp || meta.branchTypeNp || loc.branchTypeNp || (b.id === 'main' ? 'मुख्य कार्यालय' : 'शाखा कार्यालय'),
-            email: b.email || meta.email || loc.email || '',
-            status: (b.status || meta.status || 'Active') as 'Active' | 'Inactive',
-            createdAt: b.created_at || b.createdAt || meta.createdAt || Date.now()
+            id: bId,
+            name: String(b.name || ''),
+            nameNp: String(b.name_np || b.nameNp || loc.nameNp || ''),
+            code: String(b.code || ''),
+            codeNp: String(b.code_np || b.codeNp || loc.codeNp || ''),
+            location: String(b.location || ''),
+            locationNp: String(b.location_np || b.locationNp || loc.locationNp || ''),
+            branchType: String(b.branch_type || b.branchType || loc.branchType || (bId === 'main' ? 'Head Office' : 'Branch Office')) as Branch['branchType'],
+            branchTypeNp: String(b.branch_type_np || b.branchTypeNp || loc.branchTypeNp || (bId === 'main' ? 'मुख्य कार्यालय' : 'शाखा कार्यालय')),
+            email: String(b.email || loc.email || ''),
+            status: String(b.status || 'Active') as 'Active' | 'Inactive',
+            createdAt: Number(b.created_at || b.createdAt || Date.now())
           };
         });
         saveLocalDB('branches', parsed);
@@ -3667,7 +3607,7 @@ export const supabaseService = {
         console.warn("Falling back to localStorage for getBranches:", e);
         return getLocalDB<Branch[]>('branches', []);
       }
-    }, { ttlMs: 60000, fallbackLocalKey: 'branches' });
+    }, { ttlMs: 600000, fallbackLocalKey: 'branches' });
   },
   async saveBranch(branch: Branch) {
     invalidateMemoryCache('branches');
@@ -3704,17 +3644,6 @@ export const supabaseService = {
       }
     } catch (e) {
       console.warn("Failed to save branch to Supabase, saved locally:", e);
-    }
-
-    // Dual-save enriched bilingual branch metadata in settings JSONB container
-    try {
-      await supabase.from('settings').upsert({
-        id: 'saccos_branches_meta',
-        data: updated,
-        updated_at: new Date().toISOString()
-      });
-    } catch (e) {
-      console.warn("Branch meta settings sync notice:", e);
     }
   },
   async deleteBranch(id: string) {
@@ -3757,6 +3686,12 @@ export const supabaseService = {
         supabase.from('daily_cash_data').delete().in('branch_id', branchAliases),
         supabase.from('back_office_entries').delete().in('branch_id', branchAliases),
         supabase.from('front_teller_ledger_entries').delete().in('branch_id', branchAliases),
+        supabase.from('front_teller_counter_entries').delete().in('branch_id', branchAliases),
+        supabase.from('front_teller_remittance_entries').delete().in('branch_id', branchAliases),
+        supabase.from('remittance_entries').delete().in('branch_id', branchAliases),
+        supabase.from('front_teller_deno_adjustments').delete().in('branch_id', branchAliases),
+        supabase.from('front_teller_vault_entries').delete().in('branch_id', branchAliases),
+        supabase.from('teller_other_adjustments').delete().in('branch_id', branchAliases),
         supabase.from('ledger_accounts').delete().in('branch_id', branchAliases),
         supabase.from('office_expenses').delete().in('branch_id', branchAliases)
       ]);
@@ -4173,27 +4108,60 @@ export const supabaseService = {
         console.warn("Exception in ledger sync:", errLedger);
       }
 
-      // 2. Sync Counter Entries (front_teller_counter_entries)
+      // Strict classification helpers so Front Teller, Back Office, and Income/Exp never mix across tables
+      const isBackOfficeOfficeTx = (o: OfficeAccountEntry): boolean => {
+        const orig = String(o.origin || '');
+        const ext = o as OfficeAccountEntry & {
+          transferredToBackOffice?: boolean;
+          transferredToConsolidated?: boolean;
+        };
+        return (
+          orig === 'report' ||
+          orig === 'back_office' ||
+          orig === 'transferred' ||
+          orig === 'office_expense' ||
+          ext.transferredToBackOffice === true ||
+          ext.transferredToConsolidated === true
+        );
+      };
+
+      const isIncomeExpenseTx = (o: OfficeAccountEntry): boolean => {
+        return String(o.origin || '') === 'income_expense';
+      };
+
+      const isBackOfficeRemit = (r: RemittanceEntry): boolean => {
+        const orig = String(r.origin || '');
+        return (
+          orig === 'report' ||
+          orig === 'transferred' ||
+          r.transferredToBackOffice === true ||
+          r.transferredToConsolidated === true
+        );
+      };
+
+      // 2. Sync Counter Entries (front_teller_counter_entries — STRICTLY Front Teller counter entries only)
       try {
         await supabase.from('front_teller_counter_entries').delete().in('date', allDates).in('branch_id', branchAliases);
 
-        const counterRows = (data.officeTransactions || []).map(o => ({
-          id: o.id || safeUUID(),
-          date,
-          branch_id: finalBranchId,
-          head: o.head || 'General',
-          amount: Number(o.amount) || 0,
-          type: o.type === 'in' ? 'in' : 'out',
-          remarks: o.remarks || '',
-          data: o,
-          created_at: new Date().toISOString()
-        }));
+        const frontTellerCounterRows = (data.officeTransactions || [])
+          .filter(o => !isBackOfficeOfficeTx(o) && !isIncomeExpenseTx(o) && String(o.origin || '') !== 'vault')
+          .map(o => ({
+            id: o.id || safeUUID(),
+            date,
+            branch_id: finalBranchId,
+            head: o.head || 'General',
+            amount: Number(o.amount) || 0,
+            type: o.type === 'in' ? 'in' : 'out',
+            remarks: o.remarks || '',
+            data: o,
+            created_at: new Date().toISOString()
+          }));
 
-        if (counterRows.length > 0) {
-          const { error } = await supabase.from('front_teller_counter_entries').insert(counterRows);
+        if (frontTellerCounterRows.length > 0) {
+          const { error } = await supabase.from('front_teller_counter_entries').insert(frontTellerCounterRows);
           if (error) {
             console.warn("Notice syncing front_teller_counter_entries primary rows:", error.message);
-            const fallbackRows1 = counterRows.map(r => ({
+            const fallbackRows1 = frontTellerCounterRows.map(r => ({
               id: r.id,
               date: r.date,
               branch_id: r.branch_id,
@@ -4204,7 +4172,7 @@ export const supabaseService = {
             }));
             const { error: errFb1 } = await supabase.from('front_teller_counter_entries').insert(fallbackRows1);
             if (errFb1) {
-              const fallbackRows2 = counterRows.map(r => ({
+              const fallbackRows2 = frontTellerCounterRows.map(r => ({
                 id: r.id,
                 date: r.date,
                 branch_id: r.branch_id,
@@ -4219,28 +4187,30 @@ export const supabaseService = {
         console.warn("Exception in counter sync:", errCounter);
       }
 
-      // 3. Sync Remittance Entries (front_teller_remittance_entries)
+      // 3. Sync Remittance Entries (Front Teller -> front_teller_remittance_entries, Back Office -> remittance_entries)
       try {
         await supabase.from('front_teller_remittance_entries').delete().in('date', allDates).in('branch_id', branchAliases);
 
-        const remittanceRows = (data.remittances || []).map(r => ({
-          id: r.id || safeUUID(),
-          date,
-          branch_id: finalBranchId,
-          partner: r.companyName || 'Other',
-          amount: Number(r.amount) || 0,
-          type: (r.type === 'Send' || String(r.type) === 'Send') ? 'out' : 'in',
-          remarks: r.remarks || '',
-          quantity: 1,
-          data: r,
-          created_at: new Date().toISOString()
-        }));
+        const ftRemittanceRows = (data.remittances || [])
+          .filter(r => !isBackOfficeRemit(r))
+          .map(r => ({
+            id: r.id || safeUUID(),
+            date,
+            branch_id: finalBranchId,
+            partner: r.companyName || 'Other',
+            amount: Number(r.amount) || 0,
+            type: (r.type === 'Send' || String(r.type) === 'Send') ? 'out' : 'in',
+            remarks: r.remarks || '',
+            quantity: 1,
+            data: r,
+            created_at: new Date().toISOString()
+          }));
 
-        if (remittanceRows.length > 0) {
-          const { error } = await supabase.from('front_teller_remittance_entries').insert(remittanceRows);
+        if (ftRemittanceRows.length > 0) {
+          const { error } = await supabase.from('front_teller_remittance_entries').insert(ftRemittanceRows);
           if (error) {
             console.warn("Notice syncing front_teller_remittance_entries primary rows:", error.message);
-            const fallbackRows1 = remittanceRows.map(r => ({
+            const fallbackRows1 = ftRemittanceRows.map(r => ({
               id: r.id,
               date: r.date,
               branch_id: r.branch_id,
@@ -4251,7 +4221,7 @@ export const supabaseService = {
             }));
             const { error: errFb1 } = await supabase.from('front_teller_remittance_entries').insert(fallbackRows1);
             if (errFb1) {
-              const fallbackRows2 = remittanceRows.map(r => ({
+              const fallbackRows2 = ftRemittanceRows.map(r => ({
                 id: r.id,
                 date: r.date,
                 branch_id: r.branch_id,
@@ -4263,7 +4233,35 @@ export const supabaseService = {
           }
         }
       } catch (errRemit) {
-        console.warn("Exception in remittance sync:", errRemit);
+        console.warn("Exception in front teller remittance sync:", errRemit);
+      }
+
+      try {
+        await supabase.from('remittance_entries').delete().in('date', allDates).in('branch_id', branchAliases);
+
+        const boRemittanceRows = (data.remittances || [])
+          .filter(r => isBackOfficeRemit(r))
+          .map(r => ({
+            id: r.id || safeUUID(),
+            date,
+            branch_id: finalBranchId,
+            partner: r.companyName || 'Other',
+            amount: Number(r.amount) || 0,
+            type: (r.type === 'Send' || String(r.type) === 'Send') ? 'out' : 'in',
+            remarks: r.remarks || '',
+            quantity: 1,
+            data: r,
+            created_at: new Date().toISOString()
+          }));
+
+        if (boRemittanceRows.length > 0) {
+          const { error } = await supabase.from('remittance_entries').insert(boRemittanceRows);
+          if (error) {
+            console.warn("Notice syncing remittance_entries:", error.message);
+          }
+        }
+      } catch (errBoRemit) {
+        console.warn("Exception in back office remittance sync:", errBoRemit);
       }
 
       // 4. Sync Denomination Adjustments (front_teller_deno_adjustments)
@@ -4294,7 +4292,6 @@ export const supabaseService = {
           const { error } = await supabase.from('front_teller_deno_adjustments').insert(denoRows);
           if (error) {
             console.warn("Notice syncing front_teller_deno_adjustments primary rows:", error.message);
-            // Fallback 1: Try standard value/quantity/amount schema
             const fallbackRows1 = denoRows.map(r => ({
               id: r.id,
               date: r.date,
@@ -4308,7 +4305,6 @@ export const supabaseService = {
             const { error: errFb1 } = await supabase.from('front_teller_deno_adjustments').insert(fallbackRows1);
             if (errFb1) {
               console.warn("Notice syncing front_teller_deno_adjustments fallback 1:", errFb1.message);
-              // Fallback 2: Try breakdown schema
               const fallbackRows2 = denoRows.map(r => ({
                 id: r.id,
                 date: r.date,
@@ -4321,7 +4317,6 @@ export const supabaseService = {
               const { error: errFb2 } = await supabase.from('front_teller_deno_adjustments').insert(fallbackRows2);
               if (errFb2) {
                 console.warn("Notice syncing front_teller_deno_adjustments fallback 2:", errFb2.message);
-                // Fallback 3: Try pure JSONB data schema
                 const fallbackRows3 = denoRows.map(r => ({
                   id: r.id,
                   date: r.date,
@@ -4340,25 +4335,40 @@ export const supabaseService = {
         console.warn("Exception in deno adjustment sync:", errDeno);
       }
 
-      // 5. Sync Vault Control Entries (front_teller_vault_entries)
+      // 5. Sync Vault Control Entries (front_teller_vault_entries — accurate tx_type, party_name & transfer flag)
       try {
         await supabase.from('front_teller_vault_entries').delete().in('date', allDates).in('branch_id', branchAliases);
 
-        const vaultRows = (data.vaultTransactions || []).map(v => ({
-          id: v.id || safeUUID(),
-          date: v.date || date,
-          branch_id: finalBranchId,
-          party_type: v.partyType || 'Teller Desk',
-          party_name: v.partyName || '',
-          tx_type: v.txType === 'in' ? 'in' : 'out',
-          amount: Number(v.amount) || 0,
-          remarks: v.remarks || '',
-          denominations_breakdown: v.denominations || {},
-          vault_snapshot: v.vaultSnapshot || {},
-          is_vault_transfer: Boolean(v.isVaultTransfer),
-          data: v,
-          created_at: new Date().toISOString()
-        }));
+        const vaultRows = (data.vaultTransactions || []).map(v => {
+          const vExt = v as VaultTransaction & {
+            txType?: string;
+            partyName?: string;
+            vaultSnapshot?: unknown;
+            isVaultTransfer?: boolean;
+          };
+          const resolvedTxType = (v.type || vExt.txType) === 'in' ? 'in' : 'out';
+          const resolvedPartyType = v.partyType || v.source || 'Teller Desk';
+          const resolvedPartyName = v.counterBranchName || vExt.partyName || v.source || '';
+          const resolvedIsTransfer = Boolean(
+            vExt.isVaultTransfer ?? (v.source === 'Branch' || v.partyType === 'Inter Branch' || v.source === 'Teller')
+          );
+
+          return {
+            id: v.id || safeUUID(),
+            date: v.date || date,
+            branch_id: finalBranchId,
+            party_type: resolvedPartyType,
+            party_name: resolvedPartyName,
+            tx_type: resolvedTxType,
+            amount: Number(v.amount) || 0,
+            remarks: v.remarks || '',
+            denominations_breakdown: v.denominations || {},
+            vault_snapshot: vExt.vaultSnapshot || {},
+            is_vault_transfer: resolvedIsTransfer,
+            data: v,
+            created_at: new Date().toISOString()
+          };
+        });
 
         if (vaultRows.length > 0) {
           const { error } = await supabase.from('front_teller_vault_entries').insert(vaultRows);
@@ -4369,6 +4379,7 @@ export const supabaseService = {
               date: r.date,
               branch_id: r.branch_id,
               party_type: r.party_type,
+              party_name: r.party_name,
               tx_type: r.tx_type,
               amount: r.amount,
               remarks: r.remarks
@@ -4390,21 +4401,23 @@ export const supabaseService = {
         console.warn("Exception in vault entry sync:", errVault);
       }
 
-      // 6. Sync Back Office Entries (back_office_entries)
+      // 6. Sync Back Office Entries (back_office_entries — STRICTLY Back Office entries only; excludes Front Teller & Income/Exp)
       try {
         await supabase.from('back_office_entries').delete().in('date', allDates).in('branch_id', branchAliases);
 
-        const boRows = (data.officeTransactions || []).filter(o => o.origin !== 'transaction').map(o => ({
-          id: o.id || safeUUID(),
-          date,
-          branch_id: finalBranchId,
-          head: o.head || 'General',
-          amount: Number(o.amount) || 0,
-          type: o.type === 'in' ? 'in' : 'out',
-          remarks: o.remarks || '',
-          data: o,
-          created_at: new Date().toISOString()
-        }));
+        const boRows = (data.officeTransactions || [])
+          .filter(o => isBackOfficeOfficeTx(o) && !isIncomeExpenseTx(o))
+          .map(o => ({
+            id: o.id || safeUUID(),
+            date,
+            branch_id: finalBranchId,
+            head: o.head || 'General',
+            amount: Number(o.amount) || 0,
+            type: o.type === 'in' ? 'in' : 'out',
+            remarks: o.remarks || '',
+            data: o,
+            created_at: new Date().toISOString()
+          }));
 
         if (boRows.length > 0) {
           const { error } = await supabase.from('back_office_entries').insert(boRows);
@@ -4434,6 +4447,54 @@ export const supabaseService = {
         }
       } catch (errBo) {
         console.warn("Exception in back office entry sync:", errBo);
+      }
+
+      // 7. Sync Front Teller Other Adjustments (teller_other_adjustments)
+      try {
+        await supabase.from('teller_other_adjustments').delete().in('date_bs', allDates).in('branch_id', branchAliases);
+
+        const sourceOtherEntries: OtherAdjustmentEntry[] =
+          Array.isArray(data.otherEntries) && data.otherEntries.length > 0
+            ? data.otherEntries
+            : (Number(data.otherAmount) > 0
+                ? [{
+                    id: `other_${date}_${finalBranchId}`,
+                    type: data.otherType === 'less' ? 'less' : 'add',
+                    amount: Number(data.otherAmount) || 0,
+                    remarks: data.otherRemarks || 'Other Adjustment',
+                    userName: 'Front Teller',
+                    date
+                  }]
+                : []);
+
+        if (sourceOtherEntries.length > 0) {
+          let running = 0;
+          const otherRows = sourceOtherEntries.map((entry, idx) => {
+            const amt = Number(entry.amount) || 0;
+            const entryType = entry.type === 'less' ? 'less' : 'add';
+            running += entryType === 'add' ? amt : -amt;
+            return {
+              id: entry.id || safeUUID(),
+              branch_id: finalBranchId,
+              date_bs: bsDateVal || date,
+              sn: idx + 1,
+              type: entryType,
+              amount: amt,
+              narration: entry.remarks || '',
+              user_id: entry.userId || null,
+              user_name: entry.userName || 'Front Teller',
+              running_balance: running,
+              created_at: entry.timestamp ? new Date(entry.timestamp).toISOString() : new Date().toISOString()
+            };
+          });
+
+          const { error: otherErr } = await supabase.from('teller_other_adjustments').insert(otherRows);
+          if (otherErr) {
+            console.warn("Notice syncing teller_other_adjustments:", otherErr.message);
+          }
+        }
+      } catch (errOther) {
+        console.warn("Exception in teller_other_adjustments sync:", errOther);
       }
     } catch (e) {
       console.warn("Outermost error syncing granular Front Teller transactions:", e);
@@ -4633,7 +4694,7 @@ export const supabaseService = {
                   remarks: row.remarks || '',
                   createdBy: 'sys',
                   branchId: row.branch_id || (isAll ? 'main' : branchId) || 'main',
-                  origin: 'income_expense'
+                  origin: 'report'
                 };
                 result[k].officeTransactions.push(boItem);
               }
@@ -4749,7 +4810,7 @@ export const supabaseService = {
         return result;
       }
     }, { 
-      ttlMs: 30000, 
+      ttlMs: 180000, 
       timeoutMs: 12000, 
       fallbackFn: fallbackFetcher, 
       fallbackLocalKey: 'daily_data', 
@@ -4822,6 +4883,7 @@ export const supabaseService = {
         'front_teller_ledger_entries',
         'front_teller_counter_entries',
         'front_teller_remittance_entries',
+        'remittance_entries',
         'front_teller_deno_adjustments',
         'front_teller_vault_entries',
         'back_office_entries'
@@ -4837,6 +4899,11 @@ export const supabaseService = {
             supabase.from('daily_data').delete().eq('date', bsDate).eq('branch_id', alias),
             supabase.from('daily_data').delete().eq('date', adDate).eq('branch_id', alias),
             supabase.from('daily_data').delete().eq('date', date).eq('branch_id', alias)
+          );
+          granularPromises.push(
+            supabase.from('teller_other_adjustments').delete().eq('date_bs', bsDate).eq('branch_id', alias),
+            supabase.from('teller_other_adjustments').delete().eq('date_bs', adDate).eq('branch_id', alias),
+            supabase.from('teller_other_adjustments').delete().eq('date_bs', date).eq('branch_id', alias)
           );
         });
 
@@ -4857,6 +4924,11 @@ export const supabaseService = {
           supabase.from('daily_data').delete().eq('date', bsDate),
           supabase.from('daily_data').delete().eq('date', adDate),
           supabase.from('daily_data').delete().eq('date', date)
+        );
+        granularPromises.push(
+          supabase.from('teller_other_adjustments').delete().eq('date_bs', bsDate),
+          supabase.from('teller_other_adjustments').delete().eq('date_bs', adDate),
+          supabase.from('teller_other_adjustments').delete().eq('date_bs', date)
         );
 
         granularTables.forEach(tbl => {
@@ -4939,6 +5011,7 @@ export const supabaseService = {
         'front_teller_ledger_entries',
         'front_teller_counter_entries',
         'front_teller_remittance_entries',
+        'remittance_entries',
         'front_teller_deno_adjustments',
         'front_teller_vault_entries',
         'back_office_entries'
@@ -4950,7 +5023,9 @@ export const supabaseService = {
             supabase.from('daily_data').delete().gte('date', fromBs).lte('date', toBs).eq('branch_id', alias),
             supabase.from('daily_data').delete().gte('date', fromAd).lte('date', toAd).eq('branch_id', alias),
             supabase.from('daily_data').delete().gte('id', `${fromBs}_${alias}`).lte('id', `${toBs}_${alias}\uffff`).like('id', `%_${alias}`),
-            supabase.from('daily_data').delete().gte('id', `${fromAd}_${alias}`).lte('id', `${toAd}_${alias}\uffff`).like('id', `%_${alias}`)
+            supabase.from('daily_data').delete().gte('id', `${fromAd}_${alias}`).lte('id', `${toAd}_${alias}\uffff`).like('id', `%_${alias}`),
+            supabase.from('teller_other_adjustments').delete().gte('date_bs', fromBs).lte('date_bs', toBs).eq('branch_id', alias),
+            supabase.from('teller_other_adjustments').delete().gte('date_bs', fromAd).lte('date_bs', toAd).eq('branch_id', alias)
           );
           granularTables.forEach(tbl => {
             promises.push(
@@ -4964,7 +5039,9 @@ export const supabaseService = {
           supabase.from('daily_data').delete().gte('date', fromBs).lte('date', toBs),
           supabase.from('daily_data').delete().gte('date', fromAd).lte('date', toAd),
           supabase.from('daily_data').delete().gte('id', fromBs).lte('id', `${toBs}_\uffff`),
-          supabase.from('daily_data').delete().gte('id', fromAd).lte('id', `${toAd}_\uffff`)
+          supabase.from('daily_data').delete().gte('id', fromAd).lte('id', `${toAd}_\uffff`),
+          supabase.from('teller_other_adjustments').delete().gte('date_bs', fromBs).lte('date_bs', toBs),
+          supabase.from('teller_other_adjustments').delete().gte('date_bs', fromAd).lte('date_bs', toAd)
         );
 
         granularTables.forEach(tbl => {
@@ -5229,17 +5306,17 @@ export const supabaseService = {
           };
         });
 
-        const local = getLocalDB<AuditLog[]>('audit_logs', getLocalDB<AuditLog[]>('logs', []));
-        const remoteIds = new Set(logs.map(l => l.id));
-        const merged = [...logs, ...local.filter(l => l && l.id && !remoteIds.has(l.id))].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-        
-        saveLocalDB('audit_logs', merged);
-        saveLocalDB('logs', merged);
+        const sortedLogs = logs.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        saveLocalDB('audit_logs', sortedLogs);
+        saveLocalDB('logs', sortedLogs);
+
+        // Silently trigger background auto-prune (throttled to once every 6 hours, admin only)
+        this.maybeAutoPruneAuditLogs();
 
         if (branchId) {
-          return merged.filter(l => (l.branchId || 'main') === branchId);
+          return sortedLogs.filter(l => (l.branchId || 'main') === branchId);
         }
-        return merged;
+        return sortedLogs;
       } catch (e) {
         console.warn("Notice: Audit log fetch exception fallback to local storage:", e);
         const local = getLocalDB<AuditLog[]>('audit_logs', getLocalDB<AuditLog[]>('logs', []));
@@ -5249,6 +5326,166 @@ export const supabaseService = {
         return local;
       }
     }, { ttlMs: 30000 });
+  },
+
+  async pruneOldAuditLogs(
+    retentionDays = 7,
+    preserveCritical = true
+  ): Promise<{ deletedCount: number; remoteDeleted: number; localDeleted: number; retentionDays: number; error?: string }> {
+    const safeDays = Number(retentionDays);
+    if (!Number.isFinite(safeDays) || safeDays <= 0) {
+      return { deletedCount: 0, remoteDeleted: 0, localDeleted: 0, retentionDays: 0 };
+    }
+
+    const criticalActions = [
+      'FISCAL_YEAR_LOCKED',
+      'FISCAL_YEAR_UNLOCKED',
+      'AUDIT_CUTOFF_LOCK_UPDATED',
+      'AUDIT_CUTOFF_LOCK_CLEARED',
+      'DETAILED_RESET',
+      'DAILY_RESET',
+      'DATA_RESTORE'
+    ];
+    const criticalSet = new Set(criticalActions);
+    const cutoffMs = Date.now() - safeDays * 24 * 60 * 60 * 1000;
+    const cutoffIso = new Date(cutoffMs).toISOString();
+
+    let remoteDeleted = 0;
+    let remoteError: string | undefined;
+
+    try {
+      let query1 = supabase
+        .from('audit_logs')
+        .delete({ count: 'exact' })
+        .lt('timestamp', cutoffMs);
+
+      if (preserveCritical) {
+        query1 = query1.not('action', 'in', `(${criticalActions.map(a => `"${a}"`).join(',')})`);
+      }
+
+      const res1 = await query1.select('id');
+      if (!res1.error) {
+        remoteDeleted += typeof res1.count === 'number' ? res1.count : (res1.data?.length || 0);
+      } else {
+        // Fallback: delete using created_at column if timestamp column filter fails
+        let query2 = supabase
+          .from('audit_logs')
+          .delete({ count: 'exact' })
+          .lt('created_at', cutoffIso);
+
+        if (preserveCritical) {
+          query2 = query2.not('action', 'in', `(${criticalActions.map(a => `"${a}"`).join(',')})`);
+        }
+        const res2 = await query2.select('id');
+        if (!res2.error) {
+          remoteDeleted += typeof res2.count === 'number' ? res2.count : (res2.data?.length || 0);
+        } else {
+          remoteError = res2.error.message || res1.error.message || 'Remote Supabase delete failed.';
+          console.warn('Notice: audit_logs prune failed:', remoteError);
+        }
+      }
+
+      // Also clean any legacy rows where timestamp is null but created_at is older than cutoff
+      if (!remoteError) {
+        try {
+          let queryNullTs = supabase
+            .from('audit_logs')
+            .delete({ count: 'exact' })
+            .is('timestamp', null)
+            .lt('created_at', cutoffIso);
+
+          if (preserveCritical) {
+            queryNullTs = queryNullTs.not('action', 'in', `(${criticalActions.map(a => `"${a}"`).join(',')})`);
+          }
+          const resNull = await queryNullTs.select('id');
+          if (!resNull.error) {
+            remoteDeleted += typeof resNull.count === 'number' ? resNull.count : (resNull.data?.length || 0);
+          }
+        } catch {
+          // Ignore if created_at column does not exist
+        }
+      }
+    } catch (e) {
+      remoteError = e instanceof Error ? e.message : String(e);
+      console.warn('Notice: Failed to prune remote audit_logs:', e);
+    }
+
+    // Prune local storage cache as well
+    const localLogs = getLocalDB<AuditLog[]>('audit_logs', getLocalDB<AuditLog[]>('logs', []));
+    const keptLocal = localLogs.filter((l) => {
+      if (!l) return false;
+      if (preserveCritical && criticalSet.has(String(l.action || '').toUpperCase())) return true;
+      const ts = Number(l.timestamp) || 0;
+      return ts === 0 || ts >= cutoffMs;
+    });
+    const localDeleted = Math.max(0, localLogs.length - keptLocal.length);
+    saveLocalDB('audit_logs', keptLocal);
+    saveLocalDB('logs', keptLocal);
+    invalidateMemoryCache('audit_logs');
+
+    if (!remoteError) {
+      try {
+        localStorage.setItem('ZEN_AUDIT_LOG_LAST_PRUNE_AT', String(Date.now()));
+      } catch {
+        // Ignore storage error
+      }
+    }
+
+    return {
+      deletedCount: remoteError ? 0 : remoteDeleted,
+      remoteDeleted,
+      localDeleted,
+      retentionDays: safeDays,
+      error: remoteError
+    };
+  },
+
+  maybeAutoPruneAuditLogs(): void {
+    try {
+      // Only trigger remote audit_logs cleanup when an Administrator is signed in
+      const authUserRaw = localStorage.getItem('ZEN_AUTH_USER');
+      if (!authUserRaw) return;
+      const authUser = JSON.parse(authUserRaw) as { username?: string; roleId?: string; role?: string } | null;
+      const isAdminSession = Boolean(
+        authUser &&
+          (String(authUser.username || '').toLowerCase() === 'admin' ||
+            String(authUser.roleId || '') === '1' ||
+            String(authUser.roleId || '') === '2' ||
+            String(authUser.roleId || '').toLowerCase().includes('admin') ||
+            String(authUser.role || '').toLowerCase().includes('admin'))
+      );
+      if (!isAdminSession) return;
+
+      const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
+      const lastRaw = localStorage.getItem('ZEN_AUDIT_LOG_LAST_PRUNE_AT');
+      const lastRun = lastRaw ? Number(lastRaw) : 0;
+      if (Number.isFinite(lastRun) && Date.now() - lastRun < SIX_HOURS_MS) {
+        return;
+      }
+
+      // Mark timestamp immediately to avoid duplicate parallel runs across tabs/calls
+      localStorage.setItem('ZEN_AUDIT_LOG_LAST_PRUNE_AT', String(Date.now()));
+
+      let retentionDays = 7;
+      let preserveCritical = true;
+      const settingsRaw =
+        localStorage.getItem('ZEN_AUTH_SETTINGS') || localStorage.getItem('saccos_db_settings');
+      if (settingsRaw) {
+        const parsed = JSON.parse(settingsRaw) as SystemSettings;
+        if (typeof parsed?.auditLogRetentionDays === 'number') {
+          retentionDays = parsed.auditLogRetentionDays;
+        }
+        if (typeof parsed?.preserveCriticalAuditLogs === 'boolean') {
+          preserveCritical = parsed.preserveCriticalAuditLogs;
+        }
+      }
+
+      if (retentionDays > 0) {
+        void this.pruneOldAuditLogs(retentionDays, preserveCritical).catch(() => {});
+      }
+    } catch {
+      // Ignore auto-prune errors so user flows are never disrupted
+    }
   },
 
   async saveLog(userId: string, action: string, details: string, branchId?: string) {
@@ -5316,6 +5553,9 @@ export const supabaseService = {
     } catch (e) {
       console.warn("Error saving audit log dynamically:", e);
     }
+
+    // Trigger throttled background auto-prune (max once every 6 hours)
+    this.maybeAutoPruneAuditLogs();
   },
 
   // FD Records
@@ -5351,20 +5591,6 @@ export const supabaseService = {
         console.warn("Notice: getFDRecords remote query fallback to local storage:", e);
       }
 
-      let storeRecords: FDRecordItem[] = [];
-      try {
-        const { data: storeData } = await supabase
-          .from('daily_data')
-          .select('*')
-          .eq('id', 'FD_RECORDS_STORE')
-          .maybeSingle();
-        if (storeData && storeData.data && Array.isArray(storeData.data.records)) {
-          storeRecords = storeData.data.records;
-        }
-      } catch (err) {
-        console.warn("Notice: daily_data store fetch for FD records:", err);
-      }
-
       const local = getLocalDB<FDRecordItem[]>('fd_records', []);
       let legacySaved: FDRecordItem[] = [];
       try {
@@ -5376,10 +5602,12 @@ export const supabaseService = {
       } catch (err) {}
 
       const map = new Map<string, FDRecordItem>();
-      storeRecords.forEach(rec => { if (rec && rec.id) map.set(rec.id, rec); });
-      remoteParsed.forEach(rec => { if (rec && rec.id) map.set(rec.id, { ...map.get(rec.id), ...rec }); });
-      local.forEach(rec => { if (rec && rec.id) map.set(rec.id, { ...map.get(rec.id), ...rec }); });
-      legacySaved.forEach(rec => { if (rec && rec.id) map.set(rec.id, { ...map.get(rec.id), ...rec }); });
+      if (remoteParsed.length > 0) {
+        remoteParsed.forEach(rec => { if (rec && rec.id) map.set(rec.id, rec); });
+      } else {
+        local.forEach(rec => { if (rec && rec.id) map.set(rec.id, rec); });
+        legacySaved.forEach(rec => { if (rec && rec.id) map.set(rec.id, { ...map.get(rec.id), ...rec }); });
+      }
 
       const merged = Array.from(map.values());
       saveLocalDB('fd_records', merged);
@@ -5398,18 +5626,6 @@ export const supabaseService = {
     try {
       localStorage.setItem('FD_CERTIFICATE_RECORDS', JSON.stringify(updated));
     } catch (e) {}
-
-    // Dual-save into daily_data table to guarantee JSON persistence in Supabase
-    try {
-      await supabase.from('daily_data').upsert({
-        id: 'FD_RECORDS_STORE',
-        date: '2099-12-31',
-        branch_id: 'main',
-        data: { records: updated }
-      });
-    } catch (e) {
-      console.warn("FD records secondary store upsert notice:", e);
-    }
 
     const numRate = parseFloat(nepaliToEnglishNumber(rec.interestRate || '0')) || 0;
     const numTax = parseFloat(nepaliToEnglishNumber(rec.tax || '0')) || 0;
@@ -5506,15 +5722,6 @@ export const supabaseService = {
     localStorage.setItem('FD_CERTIFICATE_RECORDS', JSON.stringify(updated));
 
     try {
-      await supabase.from('daily_data').upsert({
-        id: 'FD_RECORDS_STORE',
-        date: '2099-12-31',
-        branch_id: 'main',
-        data: { records: updated }
-      });
-    } catch (e) {}
-
-    try {
       const { error } = await supabase.from('fd_records').delete().eq('id', id);
       if (error) throw error;
     } catch (e) {
@@ -5527,6 +5734,7 @@ export const supabaseService = {
     const key = `office_expenses_${normalizeBranchId(branchId)}`;
     return fetchWithCache(key, async () => {
       let dbRecords: OfficeExpenseRecord[] = [];
+      let remoteFetchedOk = false;
       try {
         let query = supabase.from('office_expenses').select('*');
         if (branchId && branchId !== 'all') {
@@ -5534,6 +5742,7 @@ export const supabaseService = {
         }
         const { data, error } = await query;
         if (!error && Array.isArray(data)) {
+          remoteFetchedOk = true;
           dbRecords = data.map((d: any) => {
             const prevVal = d.previous != null
               ? Number(d.previous)
@@ -5589,20 +5798,6 @@ export const supabaseService = {
         console.warn("Notice: office_expenses table query:", err);
       }
 
-      let storeRecords: OfficeExpenseRecord[] = [];
-      try {
-        const { data: storeData } = await supabase
-          .from('daily_data')
-          .select('*')
-          .eq('id', 'OFFICE_EXPENSES_STORE')
-          .maybeSingle();
-        if (storeData && storeData.data && Array.isArray(storeData.data.records)) {
-          storeRecords = storeData.data.records;
-        }
-      } catch (err) {
-        console.warn("Notice: daily_data store fetch for office expenses:", err);
-      }
-
       const local = getLocalDB<OfficeExpenseRecord[]>('office_expenses', []);
       let legacySaved: OfficeExpenseRecord[] = [];
       try {
@@ -5656,10 +5851,12 @@ export const supabaseService = {
       };
 
       const map = new Map<string, OfficeExpenseRecord>();
-      dbRecords.forEach(rec => { if (rec && rec.id) map.set(rec.id, mergeExpenseRecord(map.get(rec.id), rec)); });
-      storeRecords.forEach(rec => { if (rec && rec.id) map.set(rec.id, mergeExpenseRecord(map.get(rec.id), rec)); });
-      local.forEach(rec => { if (rec && rec.id) map.set(rec.id, mergeExpenseRecord(map.get(rec.id), rec)); });
-      legacySaved.forEach(rec => { if (rec && rec.id) map.set(rec.id, mergeExpenseRecord(map.get(rec.id), rec)); });
+      if (remoteFetchedOk) {
+        dbRecords.forEach(rec => { if (rec && rec.id) map.set(rec.id, mergeExpenseRecord(map.get(rec.id), rec)); });
+      } else {
+        local.forEach(rec => { if (rec && rec.id) map.set(rec.id, mergeExpenseRecord(map.get(rec.id), rec)); });
+        legacySaved.forEach(rec => { if (rec && rec.id) map.set(rec.id, mergeExpenseRecord(map.get(rec.id), rec)); });
+      }
 
       // Sort so that records with actual readings or newer timestamps take priority
       const merged = Array.from(map.values()).sort((a, b) => {
@@ -5814,18 +6011,6 @@ export const supabaseService = {
       console.warn("office_expenses table upsert error:", e);
     }
 
-    // 2. Persist into daily_data table in Supabase
-    try {
-      await supabase.from('daily_data').upsert({
-        id: 'OFFICE_EXPENSES_STORE',
-        date: '2099-12-31',
-        branch_id: 'main',
-        data: { records: updated }
-      });
-    } catch (e) {
-      console.warn("Office expenses secondary store upsert notice:", e);
-    }
-
     try {
       window.dispatchEvent(new Event('officeExpensesUpdated'));
     } catch (e) {
@@ -5935,18 +6120,6 @@ export const supabaseService = {
       }
     }
 
-    // 2. Persist into daily_data table
-    try {
-      await supabase.from('daily_data').upsert({
-        id: 'OFFICE_EXPENSES_STORE',
-        date: '2099-12-31',
-        branch_id: 'main',
-        data: { records: normalizedExpenses }
-      });
-    } catch (e) {
-      console.warn("Office expenses bulk upsert notice:", e);
-    }
-
     try {
       window.dispatchEvent(new Event('officeExpensesUpdated'));
     } catch (e) {
@@ -5970,17 +6143,6 @@ export const supabaseService = {
       await supabase.from('office_expenses').delete().eq('id', id);
     } catch (e) {
       console.warn("Office expenses delete table error:", e);
-    }
-
-    try {
-      await supabase.from('daily_data').upsert({
-        id: 'OFFICE_EXPENSES_STORE',
-        date: '2099-12-31',
-        branch_id: 'main',
-        data: { records: updated }
-      });
-    } catch (e) {
-      console.warn("Office expenses delete upsert error:", e);
     }
 
     try {
@@ -6023,18 +6185,6 @@ export const supabaseService = {
       console.warn("office_expenses delete by month error:", e);
     }
 
-    // 2. Persist into daily_data table
-    try {
-      await supabase.from('daily_data').upsert({
-        id: 'OFFICE_EXPENSES_STORE',
-        date: '2099-12-31',
-        branch_id: 'main',
-        data: { records: updated }
-      });
-    } catch (e) {
-      console.warn("daily_data office expenses update error:", e);
-    }
-
     try {
       window.dispatchEvent(new Event('officeExpensesUpdated'));
     } catch (e) {
@@ -6070,18 +6220,6 @@ export const supabaseService = {
         .eq('month', month);
     } catch (e) {
       console.warn("office_expenses delete electricity error:", e);
-    }
-
-    // 2. Persist into daily_data table
-    try {
-      await supabase.from('daily_data').upsert({
-        id: 'OFFICE_EXPENSES_STORE',
-        date: '2099-12-31',
-        branch_id: 'main',
-        data: { records: updated }
-      });
-    } catch (e) {
-      console.warn("daily_data electricity update error:", e);
     }
 
     try {
@@ -6136,15 +6274,9 @@ export const supabaseService = {
       }
 
       const local = getLocalDB<Record<string, BranchFixedExpenseConfig>>('fixed_office_expense_configs', {});
-      try {
-        const { data, error } = await supabase.from('daily_data').select('*').eq('id', 'FIXED_OFFICE_EXPENSE_CONFIGS').maybeSingle();
-        if (!error && data?.data?.configs) {
-          return { ...local, ...data.data.configs, ...dbConfigs };
-        }
-      } catch (e) {
-        console.warn("Notice: Fetching fixed expense configs fallback to local:", e);
-      }
-      return { ...local, ...dbConfigs };
+      const merged = Object.keys(dbConfigs).length > 0 ? { ...local, ...dbConfigs } : local;
+      saveLocalDB('fixed_office_expense_configs', merged);
+      return merged;
     }, { ttlMs: 30000 });
   },
 
@@ -6191,17 +6323,6 @@ export const supabaseService = {
     }
 
     try {
-      await supabase.from('daily_data').upsert({
-        id: 'FIXED_OFFICE_EXPENSE_CONFIGS',
-        date: '2099-12-31',
-        branch_id: 'main',
-        data: { configs: updated }
-      });
-    } catch (e) {
-      console.warn("Fixed expense config upsert notice:", e);
-    }
-
-    try {
       window.dispatchEvent(new Event('fixedExpenseConfigsUpdated'));
     } catch (e) {
       console.warn("Event dispatch notice:", e);
@@ -6213,6 +6334,7 @@ export const supabaseService = {
     const key = `saved_expense_sheets_${normalizeBranchId(branchId)}`;
     return fetchWithCache(key, async () => {
       let dbSheets: SavedOfficeExpenseSheet[] = [];
+      let remoteSheetsOk = false;
       try {
         let query = supabase.from('saved_office_expense_sheets').select('*');
         if (branchId && branchId !== 'all') {
@@ -6220,6 +6342,7 @@ export const supabaseService = {
         }
         const { data, error } = await query;
         if (!error && Array.isArray(data)) {
+          remoteSheetsOk = true;
           dbSheets = data.map((d: any) => ({
             id: d.id,
             fiscalYear: d.fiscal_year || '',
@@ -6245,20 +6368,6 @@ export const supabaseService = {
         console.warn("Notice: saved_office_expense_sheets query:", err);
       }
 
-      let storeSheets: SavedOfficeExpenseSheet[] = [];
-      try {
-        const { data: storeData } = await supabase
-          .from('daily_data')
-          .select('*')
-          .eq('id', 'SAVED_EXPENSE_SHEETS_STORE')
-          .maybeSingle();
-        if (storeData && storeData.data && Array.isArray(storeData.data.sheets)) {
-          storeSheets = storeData.data.sheets;
-        }
-      } catch (err) {
-        console.warn("Notice: daily_data store fetch for saved expense sheets:", err);
-      }
-
       const local = getLocalDB<SavedOfficeExpenseSheet[]>('saved_expense_sheets', []);
       let legacySaved: SavedOfficeExpenseSheet[] = [];
       try {
@@ -6272,10 +6381,12 @@ export const supabaseService = {
       }
 
       const map = new Map<string, SavedOfficeExpenseSheet>();
-      dbSheets.forEach(s => { if (s && s.id) map.set(s.id, s); });
-      storeSheets.forEach(s => { if (s && s.id) map.set(s.id, s); });
-      local.forEach(s => { if (s && s.id) map.set(s.id, { ...map.get(s.id), ...s }); });
-      legacySaved.forEach(s => { if (s && s.id) map.set(s.id, { ...map.get(s.id), ...s }); });
+      if (remoteSheetsOk) {
+        dbSheets.forEach(s => { if (s && s.id) map.set(s.id, s); });
+      } else {
+        local.forEach(s => { if (s && s.id) map.set(s.id, s); });
+        legacySaved.forEach(s => { if (s && s.id) map.set(s.id, { ...map.get(s.id), ...s }); });
+      }
 
       const merged = Array.from(map.values()).sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
       saveLocalDB('saved_expense_sheets', merged);
@@ -6328,18 +6439,6 @@ export const supabaseService = {
       console.warn("saved_office_expense_sheets table upsert error:", e);
     }
 
-    // 2. Persist into daily_data fallback
-    try {
-      await supabase.from('daily_data').upsert({
-        id: 'SAVED_EXPENSE_SHEETS_STORE',
-        date: '2099-12-31',
-        branch_id: 'main',
-        data: { sheets: updated }
-      });
-    } catch (e) {
-      console.warn("Saved expense sheets store upsert notice:", e);
-    }
-
     try {
       window.dispatchEvent(new Event('savedExpenseSheetsUpdated'));
     } catch (e) {
@@ -6385,18 +6484,6 @@ export const supabaseService = {
       }
     }
 
-    // 2. Persist into daily_data table
-    try {
-      await supabase.from('daily_data').upsert({
-        id: 'SAVED_EXPENSE_SHEETS_STORE',
-        date: '2099-12-31',
-        branch_id: 'main',
-        data: { sheets }
-      });
-    } catch (e) {
-      console.warn("Saved expense sheets bulk upsert notice:", e);
-    }
-
     try {
       window.dispatchEvent(new Event('savedExpenseSheetsUpdated'));
     } catch (e) {
@@ -6439,17 +6526,6 @@ export const supabaseService = {
       }
     } catch (e) {
       console.warn("saved_office_expense_sheets delete error:", e);
-    }
-
-    try {
-      await supabase.from('daily_data').upsert({
-        id: 'SAVED_EXPENSE_SHEETS_STORE',
-        date: '2099-12-31',
-        branch_id: 'main',
-        data: { sheets: updated }
-      });
-    } catch (e) {
-      console.warn("Daily data update error:", e);
     }
 
     try {
@@ -6524,14 +6600,39 @@ export const supabaseService = {
     }
   },
 
-  // Full Master System Backup
+  // Full Master System Backup (v3.0 — includes Daily Account, HR, Micro-Finance, Insurance, Depreciation, Office Expenses & Board)
   async getFullBackupData(): Promise<Record<string, unknown>> {
+    const fetchAllTableRows = async (tableName: string): Promise<Record<string, unknown>[]> => {
+      try {
+        const collected: Record<string, unknown>[] = [];
+        const pageSize = 1000;
+        for (let page = 0; page < 50; page++) {
+          const from = page * pageSize;
+          const to = from + pageSize - 1;
+          const { data, error } = await supabase.from(tableName).select('*').range(from, to);
+          if (error || !Array.isArray(data) || data.length === 0) break;
+          collected.push(...(data as Record<string, unknown>[]));
+          if (data.length < pageSize) break;
+        }
+        return collected;
+      } catch {
+        return [];
+      }
+    };
+
     try {
       const [
         branches, users, roles, settings, daily_data, ledger_accounts,
         employees, leave_types, leave_requests, payroll_records,
-        notices, downloadable_documents, complaints, tax_policy,
-        tax_adjustments, fd_records, audit_logs
+        attendance_records, notices, downloadable_documents, complaints,
+        tax_policy, tax_adjustments, fd_records, audit_logs,
+        office_expenses, saved_office_expense_sheets, remittance_companies,
+        holidays, board_categories, board_designations, board_members, board_allowance_sheets,
+        mf_centers, mf_groups, mf_members, mf_savings, mf_loans,
+        mf_collection_sheets, mf_signature_sheets, mf_deposit_sheets, mf_settings, group_meetings,
+        loan_insurance_records, insurance_claims, insurance_companies,
+        asset_categories, fixed_assets, asset_transfers,
+        depreciation_entries, depreciation_financial_years, depreciation_vouchers, depreciation_settings
       ] = await Promise.all([
         this.getBranches().catch(() => getLocalDB('branches', [])),
         this.getUsers().catch(() => getLocalDB('users', [])),
@@ -6543,17 +6644,46 @@ export const supabaseService = {
         this.getLeaveTypes().catch(() => getLocalDB('leave_types', [])),
         this.getLeaveRequests().catch(() => getLocalDB('leave_requests', [])),
         this.getPayrollRecords().catch(() => getLocalDB('payroll', [])),
+        this.getAttendanceRecords().catch(() => getLocalDB('attendance_records', [])),
         this.getNotices().catch(() => getLocalDB('notices', [])),
         this.getDocuments().catch(() => getLocalDB('documents', [])),
         this.getComplaints().catch(() => getLocalDB('complaints', [])),
         this.getTaxConfig().catch(() => getLocalDB('tax_policy', null)),
         this.getTaxAdjustments().catch(() => getLocalDB('tax_adjustments', {})),
         this.getFDRecords().catch(() => getLocalDB('fd_records', [])),
-        this.getLogs().catch(() => getLocalDB('logs', []))
+        this.getLogs().catch(() => getLocalDB('logs', [])),
+        this.getOfficeExpenses().catch(() => getLocalDB('office_expenses', [])),
+        this.getSavedOfficeExpenseSheets().catch(() => getLocalDB('saved_office_expense_sheets', [])),
+        this.getRemittanceCompanies().catch(() => getLocalDB('remittance_companies', [])),
+        this.getHolidays().catch(() => getLocalDB('holidays', [])),
+        this.getBoardCategories().catch(() => []),
+        this.getBoardDesignations().catch(() => []),
+        this.getBoardMembers().catch(() => []),
+        this.getBoardAllowanceSheets().catch(() => []),
+        fetchAllTableRows('mf_centers'),
+        fetchAllTableRows('mf_groups'),
+        fetchAllTableRows('mf_members'),
+        fetchAllTableRows('mf_savings'),
+        fetchAllTableRows('mf_loans'),
+        fetchAllTableRows('mf_collection_sheets'),
+        fetchAllTableRows('mf_signature_sheets'),
+        fetchAllTableRows('mf_deposit_sheets'),
+        fetchAllTableRows('mf_settings'),
+        fetchAllTableRows('group_meetings'),
+        fetchAllTableRows('loan_insurance_records'),
+        fetchAllTableRows('insurance_claims'),
+        fetchAllTableRows('insurance_companies'),
+        fetchAllTableRows('asset_categories'),
+        fetchAllTableRows('fixed_assets'),
+        fetchAllTableRows('asset_transfers'),
+        fetchAllTableRows('depreciation_entries'),
+        fetchAllTableRows('depreciation_financial_years'),
+        fetchAllTableRows('depreciation_vouchers'),
+        fetchAllTableRows('depreciation_settings')
       ]);
 
       return {
-        version: "2.0",
+        version: "3.0",
         system: "RATAULI_SACCOS_SYSTEM",
         exportDate: new Date().toISOString(),
         institution: (settings as SystemSettings)?.systemName || "RATAULI SACCOS",
@@ -6567,18 +6697,53 @@ export const supabaseService = {
         leave_types: leave_types || [],
         leave_requests: leave_requests || [],
         payroll_records: payroll_records || [],
+        attendance_records: attendance_records || [],
         notices: notices || [],
         downloadable_documents: downloadable_documents || [],
         complaints: complaints || [],
         tax_policy: tax_policy || null,
         tax_adjustments: tax_adjustments || {},
         fd_records: fd_records || [],
-        audit_logs: audit_logs || []
+        audit_logs: audit_logs || [],
+        office_expenses: office_expenses || [],
+        saved_office_expense_sheets: saved_office_expense_sheets || [],
+        remittance_companies: remittance_companies || [],
+        holidays: holidays || [],
+        board_categories: board_categories || [],
+        board_designations: board_designations || [],
+        board_members: board_members || [],
+        board_allowance_sheets: board_allowance_sheets || [],
+        micro_finance: {
+          mf_centers,
+          mf_groups,
+          mf_members,
+          mf_savings,
+          mf_loans,
+          mf_collection_sheets,
+          mf_signature_sheets,
+          mf_deposit_sheets,
+          mf_settings,
+          group_meetings
+        },
+        insurance: {
+          loan_insurance_records,
+          insurance_claims,
+          insurance_companies
+        },
+        depreciation: {
+          asset_categories,
+          fixed_assets,
+          asset_transfers,
+          depreciation_entries,
+          depreciation_financial_years,
+          depreciation_vouchers,
+          depreciation_settings
+        }
       };
     } catch (e) {
       console.warn("Failed to gather complete backup from Supabase, constructing from local DB:", e);
       return {
-        version: "2.0",
+        version: "3.0",
         system: "RATAULI_SACCOS_SYSTEM",
         exportDate: new Date().toISOString(),
         daily_data: getLocalDB('daily_data', {}),
@@ -6600,9 +6765,29 @@ export const supabaseService = {
       throw new Error("Invalid backup file format.");
     }
 
+    const upsertTableRows = async (tableName: string, rows: unknown): Promise<number> => {
+      if (!Array.isArray(rows) || rows.length === 0) return 0;
+      let count = 0;
+      const chunkSize = 200;
+      for (let i = 0; i < rows.length; i += chunkSize) {
+        const chunk = rows.slice(i, i + chunkSize) as Record<string, unknown>[];
+        try {
+          const { error } = await supabase.from(tableName).upsert(chunk);
+          if (!error) {
+            count += chunk.length;
+          } else {
+            console.warn(`Restore table ${tableName} chunk warning:`, error.message);
+          }
+        } catch (err) {
+          console.warn(`Restore table ${tableName} warning:`, err);
+        }
+      }
+      return count;
+    };
+
     let itemsRestored = 0;
 
-    // Check if it's a full v2.0 bundle or legacy daily_data dictionary
+    // Check if it's a full v2.0/v3.0 bundle or legacy daily_data dictionary
     const isFullBackup = 'daily_data' in backupData || 'branches' in backupData || 'settings' in backupData;
 
     if (isFullBackup) {
@@ -6730,6 +6915,74 @@ export const supabaseService = {
           itemsRestored++;
         }
       }
+
+      // 17. v3.0 Extended Modules (Attendance, Office Expenses, Holidays, Board, Micro-Finance, Insurance, Depreciation)
+      if (Array.isArray(backupData.attendance_records) && backupData.attendance_records.length > 0) {
+        await this.saveAttendanceRecords(backupData.attendance_records as AttendanceRecord[]).catch(err => console.warn("Restore attendance warning:", err));
+        itemsRestored += backupData.attendance_records.length;
+      }
+      if (Array.isArray(backupData.office_expenses)) {
+        for (const exp of backupData.office_expenses as OfficeExpense[]) {
+          await this.saveOfficeExpense(exp).catch(err => console.warn("Restore office expense warning:", err));
+          itemsRestored++;
+        }
+      }
+      if (Array.isArray(backupData.saved_office_expense_sheets)) {
+        for (const sheet of backupData.saved_office_expense_sheets as SavedOfficeExpenseSheet[]) {
+          await this.saveOfficeExpenseSheet(sheet).catch(err => console.warn("Restore office expense sheet warning:", err));
+          itemsRestored++;
+        }
+      }
+      if (Array.isArray(backupData.holidays) && backupData.holidays.length > 0) {
+        await this.saveHolidays(backupData.holidays as AppHoliday[]).catch(err => console.warn("Restore holidays warning:", err));
+        itemsRestored += backupData.holidays.length;
+      }
+      if (Array.isArray(backupData.board_categories) && backupData.board_categories.length > 0) {
+        await this.saveBoardCategories(backupData.board_categories as BoardCategory[]).catch(err => console.warn("Restore board categories warning:", err));
+        itemsRestored += backupData.board_categories.length;
+      }
+      if (Array.isArray(backupData.board_designations) && backupData.board_designations.length > 0) {
+        await this.saveBoardDesignations(backupData.board_designations as BoardDesignation[]).catch(err => console.warn("Restore board designations warning:", err));
+        itemsRestored += backupData.board_designations.length;
+      }
+      if (Array.isArray(backupData.board_members) && backupData.board_members.length > 0) {
+        await this.saveBoardMembers(backupData.board_members as BoardMember[]).catch(err => console.warn("Restore board members warning:", err));
+        itemsRestored += backupData.board_members.length;
+      }
+      if (Array.isArray(backupData.board_allowance_sheets) && backupData.board_allowance_sheets.length > 0) {
+        await this.saveBoardAllowanceSheets(backupData.board_allowance_sheets as BoardAllowanceSheet[]).catch(err => console.warn("Restore board sheets warning:", err));
+        itemsRestored += backupData.board_allowance_sheets.length;
+      }
+
+      const mfBundle = backupData.micro_finance as Record<string, unknown> | undefined;
+      if (mfBundle && typeof mfBundle === 'object') {
+        const mfTables = [
+          'mf_centers', 'mf_groups', 'mf_members', 'mf_savings', 'mf_loans',
+          'mf_collection_sheets', 'mf_signature_sheets', 'mf_deposit_sheets', 'mf_settings', 'group_meetings'
+        ];
+        for (const tbl of mfTables) {
+          itemsRestored += await upsertTableRows(tbl, mfBundle[tbl]);
+        }
+      }
+
+      const insBundle = backupData.insurance as Record<string, unknown> | undefined;
+      if (insBundle && typeof insBundle === 'object') {
+        const insTables = ['insurance_companies', 'loan_insurance_records', 'insurance_claims'];
+        for (const tbl of insTables) {
+          itemsRestored += await upsertTableRows(tbl, insBundle[tbl]);
+        }
+      }
+
+      const depBundle = backupData.depreciation as Record<string, unknown> | undefined;
+      if (depBundle && typeof depBundle === 'object') {
+        const depTables = [
+          'asset_categories', 'fixed_assets', 'asset_transfers',
+          'depreciation_entries', 'depreciation_financial_years', 'depreciation_vouchers', 'depreciation_settings'
+        ];
+        for (const tbl of depTables) {
+          itemsRestored += await upsertTableRows(tbl, depBundle[tbl]);
+        }
+      }
     } else {
       // Legacy Format: backupData is directly daily_data object
       for (const [key, dData] of Object.entries(backupData)) {
@@ -6762,9 +7015,11 @@ export const supabaseService = {
           supabase.from('front_teller_ledger_entries').delete().neq('id', '___non_existent___'),
           supabase.from('front_teller_counter_entries').delete().neq('id', '___non_existent___'),
           supabase.from('front_teller_remittance_entries').delete().neq('id', '___non_existent___'),
+          supabase.from('remittance_entries').delete().neq('id', '___non_existent___'),
           supabase.from('front_teller_deno_adjustments').delete().neq('id', '___non_existent___'),
           supabase.from('front_teller_vault_entries').delete().neq('id', '___non_existent___'),
-          supabase.from('back_office_entries').delete().neq('id', '___non_existent___')
+          supabase.from('back_office_entries').delete().neq('id', '___non_existent___'),
+          supabase.from('teller_other_adjustments').delete().neq('id', '___non_existent___')
         ]);
       }
 
@@ -6901,120 +7156,80 @@ export const supabaseService = {
       if (this._chatSyncCache.inFlight) {
         return this._chatSyncCache.inFlight;
       }
-      if (this._chatSyncCache.fetchedAt > 0 && now - this._chatSyncCache.fetchedAt < 10000) {
+      if (this._chatSyncCache.fetchedAt > 0 && now - this._chatSyncCache.fetchedAt < 60000) {
         return local;
       }
     }
 
+    const mapRowToChatMessage = (row: Record<string, unknown>): ChatMessage => ({
+      id: String(row.id || ''),
+      channelId: typeof row.channel_id === 'string' ? row.channel_id : undefined,
+      recipientId: typeof row.recipient_id === 'string' ? row.recipient_id : undefined,
+      recipientName: typeof row.recipient_name === 'string' ? row.recipient_name : undefined,
+      senderId: String(row.sender_id || ''),
+      senderName: String(row.sender_name || ''),
+      senderUsername: typeof row.sender_username === 'string' ? row.sender_username : undefined,
+      senderDesignation: typeof row.sender_designation === 'string' ? row.sender_designation : undefined,
+      senderBranchId: typeof row.sender_branch_id === 'string' ? row.sender_branch_id : undefined,
+      senderBranchName: typeof row.sender_branch_name === 'string' ? row.sender_branch_name : undefined,
+      senderPhoto: typeof row.sender_photo === 'string' ? row.sender_photo : undefined,
+      content: typeof row.content === 'string' ? row.content : '',
+      attachments: Array.isArray(row.attachments) ? (row.attachments as ChatMessage['attachments']) : [],
+      reactions: Array.isArray(row.reactions) ? (row.reactions as ChatMessage['reactions']) : [],
+      replyTo: (row.reply_to as ChatMessage['replyTo']) || undefined,
+      isImportant: Boolean(row.is_important),
+      readBy: Array.isArray(row.read_by) ? (row.read_by as string[]) : [],
+      createdAt: Number(row.created_at) || Date.now(),
+      updatedAt: row.updated_at ? Number(row.updated_at) : undefined
+    });
+
     const runSync = async (): Promise<ChatMessage[]> => {
-      // Lightweight ~50-byte watermark check to avoid downloading multi-MB chat blobs when unchanged
-      let remoteUpdatedAt: string | null = null;
+      let remoteWatermark: string | null = null;
       try {
-        const { data: metaRow } = await supabase
-          .from('settings')
-          .select('updated_at')
-          .eq('id', 'saccos_chat_messages_store')
+        const { data: latestRow, count, error: metaError } = await supabase
+          .from('chat_messages')
+          .select('id, created_at, updated_at', { count: 'exact' })
+          .order('created_at', { ascending: false })
+          .limit(1)
           .maybeSingle();
 
-        remoteUpdatedAt = typeof metaRow?.updated_at === 'string' ? metaRow.updated_at : null;
-        if (
-          !options?.force &&
-          this._chatSyncCache.fetchedAt > 0 &&
-          remoteUpdatedAt &&
-          remoteUpdatedAt === this._chatSyncCache.updatedAt
-        ) {
-          this._chatSyncCache.fetchedAt = Date.now();
-          return getLocalDB<ChatMessage[]>('chat_messages', []);
+        if (!metaError) {
+          const latestTs = Math.max(Number(latestRow?.updated_at || 0), Number(latestRow?.created_at || 0));
+          remoteWatermark = `${count ?? 0}:${latestRow?.id || 'none'}:${latestTs}`;
+          if (
+            !options?.force &&
+            this._chatSyncCache.fetchedAt > 0 &&
+            remoteWatermark === this._chatSyncCache.updatedAt
+          ) {
+            this._chatSyncCache.fetchedAt = Date.now();
+            return getLocalDB<ChatMessage[]>('chat_messages', []);
+          }
         }
       } catch {
-        // Proceed with normal fetch if lightweight check fails
+        // Proceed with full fetch if watermark check fails
       }
 
-      let remoteMsgs: ChatMessage[] = [];
-
-      // 1. Primary cloud store (single query instead of downloading 3 duplicate sources)
       try {
-        const { data: storeData } = await supabase
-          .from('settings')
-          .select('data, updated_at')
-          .eq('id', 'saccos_chat_messages_store')
-          .maybeSingle();
+        const { data, error } = await supabase
+          .from('chat_messages')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(200);
 
-        if (typeof storeData?.updated_at === 'string') {
-          remoteUpdatedAt = storeData.updated_at;
-        }
-        if (storeData?.data && Array.isArray(storeData.data.messages)) {
-          remoteMsgs = storeData.data.messages;
+        if (!error && Array.isArray(data)) {
+          const tableMsgs: ChatMessage[] = (data as Record<string, unknown>[])
+            .map(mapRowToChatMessage)
+            .reverse();
+          saveLocalDB('chat_messages', tableMsgs);
+          this._chatSyncCache.updatedAt = remoteWatermark;
+          this._chatSyncCache.fetchedAt = Date.now();
+          return tableMsgs;
         }
       } catch (e) {
-        console.warn("Could not fetch chat from settings store:", e);
+        console.warn('Could not fetch chat_messages from Supabase, using local cache:', e);
       }
 
-      // 2. Fallback to chat_messages table only if the primary settings store is empty
-      if (remoteMsgs.length === 0) {
-        try {
-          const { data, error } = await supabase
-            .from('chat_messages')
-            .select('*')
-            .order('created_at', { ascending: true })
-            .limit(500);
-
-          if (!error && Array.isArray(data) && data.length > 0) {
-            const tableMsgs: ChatMessage[] = data.map((row: Record<string, unknown>) => ({
-              id: String(row.id || ''),
-              channelId: typeof row.channel_id === 'string' ? row.channel_id : undefined,
-              recipientId: typeof row.recipient_id === 'string' ? row.recipient_id : undefined,
-              recipientName: typeof row.recipient_name === 'string' ? row.recipient_name : undefined,
-              senderId: String(row.sender_id || ''),
-              senderName: String(row.sender_name || ''),
-              senderUsername: typeof row.sender_username === 'string' ? row.sender_username : undefined,
-              senderDesignation: typeof row.sender_designation === 'string' ? row.sender_designation : undefined,
-              senderBranchId: typeof row.sender_branch_id === 'string' ? row.sender_branch_id : undefined,
-              senderBranchName: typeof row.sender_branch_name === 'string' ? row.sender_branch_name : undefined,
-              senderPhoto: typeof row.sender_photo === 'string' ? row.sender_photo : undefined,
-              content: typeof row.content === 'string' ? row.content : '',
-              attachments: Array.isArray(row.attachments) ? row.attachments : [],
-              reactions: Array.isArray(row.reactions) ? row.reactions : [],
-              replyTo: (row.reply_to as ChatMessage['replyTo']) || undefined,
-              isImportant: Boolean(row.is_important),
-              readBy: Array.isArray(row.read_by) ? (row.read_by as string[]) : [],
-              createdAt: Number(row.created_at) || Date.now(),
-              updatedAt: row.updated_at ? Number(row.updated_at) : undefined
-            }));
-
-            remoteMsgs = tableMsgs;
-          }
-        } catch {
-          // Table doesn't exist, safely ignore
-        }
-      }
-
-      // 3. Merge remote messages with local cache (union by ID)
-      const latestLocal = getLocalDB<ChatMessage[]>('chat_messages', []);
-      const mergedMap = new Map<string, ChatMessage>();
-      latestLocal.forEach(m => mergedMap.set(m.id, m));
-
-      remoteMsgs.forEach(rm => {
-        const existing = mergedMap.get(rm.id);
-        if (!existing) {
-          mergedMap.set(rm.id, rm);
-        } else {
-          const combinedReadBy = Array.from(new Set([...(existing.readBy || []), ...(rm.readBy || [])]));
-          const latestTime = Math.max(existing.updatedAt || 0, rm.updatedAt || 0, existing.createdAt, rm.createdAt);
-          mergedMap.set(rm.id, {
-            ...rm,
-            readBy: combinedReadBy,
-            reactions: (rm.reactions && rm.reactions.length) ? rm.reactions : (existing.reactions || []),
-            updatedAt: latestTime > existing.createdAt ? latestTime : undefined
-          });
-        }
-      });
-
-      const finalMessages = Array.from(mergedMap.values()).sort((a, b) => a.createdAt - b.createdAt);
-      saveLocalDB('chat_messages', finalMessages);
-      this._chatSyncCache.updatedAt = remoteUpdatedAt;
-      this._chatSyncCache.fetchedAt = Date.now();
-      return finalMessages;
+      return getLocalDB<ChatMessage[]>('chat_messages', []);
     };
 
     const promise = runSync().finally(() => {
@@ -7032,43 +7247,9 @@ export const supabaseService = {
     const updated = [...local.filter(m => m.id !== msg.id), msg];
     saveLocalDB('chat_messages', updated);
 
-    // 1. Persist directly to Supabase cloud 'settings' store
+    // Persist directly to dedicated 'chat_messages' table only
     try {
-      const { data: storeData } = await supabase
-        .from('settings')
-        .select('data')
-        .eq('id', 'saccos_chat_messages_store')
-        .maybeSingle();
-
-      const existing: ChatMessage[] = Array.isArray(storeData?.data?.messages) ? storeData.data.messages : [];
-      const mergedRemote = [...existing.filter(m => m.id !== msg.id), msg].slice(-1000);
-
-      await supabase.from('settings').upsert({
-        id: 'saccos_chat_messages_store',
-        data: {
-          messages: mergedRemote,
-          lastUpdated: Date.now()
-        },
-        updated_at: new Date().toISOString()
-      });
-    } catch (e) {
-      console.warn("Failed to persist message to Supabase settings store:", e);
-    }
-
-    // 2. Also persist individual message record in 'settings' for guaranteed delivery
-    try {
-      await supabase.from('settings').upsert({
-        id: `saccos_chat_msg_${msg.id}`,
-        data: msg,
-        updated_at: new Date().toISOString()
-      });
-    } catch (indErr) {
-      console.warn("Failed to persist individual chat message to settings:", indErr);
-    }
-
-    // 3. Also try upserting to 'chat_messages' table if it exists
-    try {
-      await supabase.from('chat_messages').upsert({
+      const { error } = await supabase.from('chat_messages').upsert({
         id: msg.id,
         channel_id: msg.channelId || null,
         recipient_id: msg.recipientId || null,
@@ -7086,14 +7267,17 @@ export const supabaseService = {
         reply_to: msg.replyTo || null,
         is_important: Boolean(msg.isImportant),
         read_by: msg.readBy || [],
-        created_at: msg.createdAt,
-        updated_at: msg.updatedAt || null
-      });
+        created_at: Number(msg.createdAt) || Date.now(),
+        updated_at: msg.updatedAt ? Number(msg.updatedAt) : null
+      }, { onConflict: 'id' });
+      if (error) {
+        console.warn('Failed to persist message to chat_messages table:', error.message);
+      }
     } catch (tableErr) {
-      // Ignore if table does not exist
+      console.warn('Failed to persist message to chat_messages table:', tableErr);
     }
 
-    // 4. Broadcast across tabs, local windows, and Supabase Realtime across devices
+    // Broadcast across tabs, local windows, and Supabase Realtime across devices
     try {
       this.broadcastChatRealtime('new_message', msg);
       if (typeof window !== 'undefined') {
@@ -7119,44 +7303,15 @@ export const supabaseService = {
     const updated = local.filter(m => m.id !== id);
     saveLocalDB('chat_messages', updated);
 
-    // 1. Remove from Supabase 'settings' store
     try {
-      const { data: storeData } = await supabase
-        .from('settings')
-        .select('data')
-        .eq('id', 'saccos_chat_messages_store')
-        .maybeSingle();
-
-      if (storeData?.data && Array.isArray(storeData.data.messages)) {
-        const remaining = storeData.data.messages.filter((m: ChatMessage) => m.id !== id);
-        await supabase.from('settings').upsert({
-          id: 'saccos_chat_messages_store',
-          data: {
-            messages: remaining,
-            lastUpdated: Date.now()
-          },
-          updated_at: new Date().toISOString()
-        });
+      const { error } = await supabase.from('chat_messages').delete().eq('id', id);
+      if (error) {
+        console.warn('Failed to delete message from chat_messages table:', error.message);
       }
-    } catch (e) {
-      console.warn("Notice updating chat deletion on settings store:", e);
-    }
-
-    // 2. Remove individual record from 'settings'
-    try {
-      await supabase.from('settings').delete().eq('id', `saccos_chat_msg_${id}`);
-    } catch (delErr) {
-      // Ignore
-    }
-
-    // 3. Try deleting from 'chat_messages' table
-    try {
-      await supabase.from('chat_messages').delete().eq('id', id);
     } catch (tableErr) {
-      // Ignore
+      console.warn('Failed to delete message from chat_messages table:', tableErr);
     }
 
-    // 4. Broadcast deletion across Realtime and tabs
     try {
       this.broadcastChatRealtime('delete_message', { id });
       if (typeof window !== 'undefined') {
@@ -7179,80 +7334,34 @@ export const supabaseService = {
     const local = getLocalDB<ChatMessage[]>('chat_messages', []);
     let modified = false;
 
+    const nowTs = Date.now();
     const updated = local.map(m => {
       if (messageIds.includes(m.id)) {
         const readBy = Array.isArray(m.readBy) ? m.readBy : [];
         if (!readBy.includes(userId)) {
           modified = true;
-          return { ...m, readBy: [...readBy, userId] };
+          return { ...m, readBy: [...readBy, userId], updatedAt: nowTs };
         }
       }
       return m;
     });
 
     if (modified) {
+      this.invalidateChatSyncCache();
       saveLocalDB('chat_messages', updated);
 
-      // Update in Supabase settings store
-      try {
-        const { data: storeData } = await supabase
-          .from('settings')
-          .select('data')
-          .eq('id', 'saccos_chat_messages_store')
-          .maybeSingle();
-
-        if (storeData?.data && Array.isArray(storeData.data.messages)) {
-          const remoteUpdated = storeData.data.messages.map((m: ChatMessage) => {
-            if (messageIds.includes(m.id)) {
-              const readBy = Array.isArray(m.readBy) ? m.readBy : [];
-              if (!readBy.includes(userId)) {
-                return { ...m, readBy: [...readBy, userId] };
-              }
-            }
-            return m;
-          });
-
-          await supabase.from('settings').upsert({
-            id: 'saccos_chat_messages_store',
-            data: {
-              messages: remoteUpdated,
-              lastUpdated: Date.now()
-            },
-            updated_at: new Date().toISOString()
-          });
-        }
-      } catch (e) {
-        console.warn("Notice updating read_by on settings store:", e);
-      }
-
-      // Also update individual message records
-      try {
-        for (const msgId of messageIds) {
-          const item = updated.find(m => m.id === msgId);
-          if (item) {
-            await supabase.from('settings').upsert({
-              id: `saccos_chat_msg_${msgId}`,
-              data: item,
-              updated_at: new Date().toISOString()
-            });
-          }
-        }
-      } catch (indErr) {
-        // Ignore
-      }
-
-      // Try updating in table
       try {
         for (const msgId of messageIds) {
           const item = updated.find(m => m.id === msgId);
           if (item) {
             await supabase.from('chat_messages').update({
-              read_by: item.readBy
+              read_by: item.readBy,
+              updated_at: nowTs
             }).eq('id', msgId);
           }
         }
       } catch (e) {
-        // Ignore
+        console.warn('Failed updating read_by on chat_messages table:', e);
       }
 
       try {
@@ -7288,47 +7397,8 @@ export const supabaseService = {
 
     const updatedTarget: ChatMessage = { ...target, reactions, updatedAt: Date.now() };
     const updatedAll = local.map(m => m.id === messageId ? updatedTarget : m);
+    this.invalidateChatSyncCache();
     saveLocalDB('chat_messages', updatedAll);
-
-    // Update in Supabase settings store
-    try {
-      const { data: storeData } = await supabase
-        .from('settings')
-        .select('data')
-        .eq('id', 'saccos_chat_messages_store')
-        .maybeSingle();
-
-      if (storeData?.data && Array.isArray(storeData.data.messages)) {
-        const remoteUpdated = storeData.data.messages.map((m: ChatMessage) => {
-          if (m.id === messageId) {
-            return { ...m, reactions, updatedAt: Date.now() };
-          }
-          return m;
-        });
-
-        await supabase.from('settings').upsert({
-          id: 'saccos_chat_messages_store',
-          data: {
-            messages: remoteUpdated,
-            lastUpdated: Date.now()
-          },
-          updated_at: new Date().toISOString()
-        });
-      }
-    } catch (e) {
-      console.warn("Notice updating reactions on settings store:", e);
-    }
-
-    // Also update individual message record
-    try {
-      await supabase.from('settings').upsert({
-        id: `saccos_chat_msg_${messageId}`,
-        data: updatedTarget,
-        updated_at: new Date().toISOString()
-      });
-    } catch (indErr) {
-      // Ignore
-    }
 
     try {
       await supabase.from('chat_messages').update({
@@ -7336,7 +7406,7 @@ export const supabaseService = {
         updated_at: updatedTarget.updatedAt
       }).eq('id', messageId);
     } catch (e) {
-      // Ignore
+      console.warn('Failed updating reactions on chat_messages table:', e);
     }
 
     try {
@@ -7358,15 +7428,396 @@ export const supabaseService = {
 
   // ==========================================
   // Board of Directors & Governance API
+  // (Dedicated tables: board_categories, board_designations, board_members, board_allowance_sheets)
   // ==========================================
+  _mapBoardCategoryToRow(category: BoardCategory): Record<string, unknown> {
+    const descPayload = (category.maxMembers !== undefined || category.isCustom !== undefined)
+      ? JSON.stringify({
+          description: category.description || '',
+          maxMembers: category.maxMembers,
+          isCustom: category.isCustom
+        })
+      : (category.description || '');
+    return {
+      id: category.id,
+      name: category.name || '',
+      name_np: category.code || '',
+      description: descPayload,
+      is_active: true,
+      sort_order: Number(category.displayOrder) || 0
+    };
+  },
+
+  _mapRowToBoardCategory(row: Record<string, unknown>): BoardCategory {
+    let description = typeof row.description === 'string' ? row.description : undefined;
+    let maxMembers: number | undefined;
+    let isCustom: boolean | undefined;
+    if (description && description.trim().startsWith('{')) {
+      try {
+        const parsed = JSON.parse(description) as { description?: string; maxMembers?: number; isCustom?: boolean };
+        if (parsed && typeof parsed === 'object') {
+          description = typeof parsed.description === 'string' ? parsed.description : '';
+          maxMembers = typeof parsed.maxMembers === 'number' ? parsed.maxMembers : undefined;
+          isCustom = typeof parsed.isCustom === 'boolean' ? parsed.isCustom : undefined;
+        }
+      } catch {
+        // Plain text description
+      }
+    }
+    return {
+      id: String(row.id || ''),
+      name: String(row.name || ''),
+      code: String(row.name_np || ''),
+      description,
+      maxMembers,
+      isCustom,
+      displayOrder: Number(row.sort_order) || 0
+    };
+  },
+
+  _mapBoardDesignationToRow(designation: BoardDesignation): Record<string, unknown> {
+    return {
+      id: designation.id,
+      name: designation.title || '',
+      name_np: designation.titleNp || null,
+      rank: Number(designation.displayOrder) || 0,
+      description: JSON.stringify({
+        code: designation.code,
+        categoryId: designation.categoryId,
+        categoryName: designation.categoryName,
+        mandate: designation.mandate,
+        defaultAllowance: designation.defaultAllowance,
+        isCustom: designation.isCustom
+      })
+    };
+  },
+
+  _mapRowToBoardDesignation(row: Record<string, unknown>): BoardDesignation {
+    let meta: {
+      code?: string;
+      categoryId?: string;
+      categoryName?: string;
+      mandate?: string;
+      defaultAllowance?: number;
+      isCustom?: boolean;
+    } = {};
+    const rawDesc = typeof row.description === 'string' ? row.description : '';
+    if (rawDesc.trim().startsWith('{')) {
+      try {
+        meta = JSON.parse(rawDesc);
+      } catch {
+        meta = { mandate: rawDesc };
+      }
+    } else if (rawDesc) {
+      meta = { mandate: rawDesc };
+    }
+    return {
+      id: String(row.id || ''),
+      title: String(row.name || ''),
+      titleNp: typeof row.name_np === 'string' && row.name_np ? row.name_np : undefined,
+      code: meta.code,
+      categoryId: meta.categoryId,
+      categoryName: meta.categoryName,
+      mandate: meta.mandate,
+      defaultAllowance: meta.defaultAllowance,
+      displayOrder: Number(row.rank) || 0,
+      isCustom: meta.isCustom
+    };
+  },
+
+  _mapBoardMemberToRow(member: BoardMember): Record<string, unknown> {
+    const validDobAd = typeof member.dobAd === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(member.dobAd.trim())
+      ? member.dobAd.trim()
+      : null;
+    const kymExtra: Record<string, unknown> = {
+      maritalStatus: member.maritalStatus,
+      additionalFamilyMembers: member.additionalFamilyMembers,
+      occupationDetail: member.occupationDetail,
+      spouseOccupation: member.spouseOccupation,
+      earningMemberRelation: member.earningMemberRelation,
+      earningMemberOccupation: member.earningMemberOccupation,
+      isHighProfile: member.isHighProfile,
+      citizenshipIssuedDateAd: member.citizenshipIssuedDateAd,
+      permanentAddress: member.permanentAddress,
+      temporaryAddress: member.temporaryAddress,
+      workingAreaResidency: member.workingAreaResidency,
+      voterIdNo: member.voterIdNo,
+      votingCenter: member.votingCenter,
+      stayDurationInArea: member.stayDurationInArea,
+      passportNo: member.passportNo,
+      cooperativePurpose: member.cooperativePurpose,
+      isOtherCoopMember: member.isOtherCoopMember,
+      isFamilyOtherCoopMember: member.isFamilyOtherCoopMember,
+      annualIncomeRange: member.annualIncomeRange,
+      annualIncomeSources: member.annualIncomeSources,
+      shareAmount: member.shareAmount,
+      savingsAmount: member.savingsAmount,
+      estimatedLoan: member.estimatedLoan,
+      estimatedTransactionsCount: member.estimatedTransactionsCount,
+      estimatedAnnualDeposit: member.estimatedAnnualDeposit,
+      selfDeclarationConfirmed: member.selfDeclarationConfirmed,
+      signaturePhoto: member.signaturePhoto,
+      rightThumbPhoto: member.rightThumbPhoto,
+      leftThumbPhoto: member.leftThumbPhoto,
+      createdAt: member.createdAt,
+      updatedAt: member.updatedAt
+    };
+
+    return {
+      id: member.id,
+      registration_date_bs: member.registrationDateBs || null,
+      member_id: member.memberId || null,
+      account_number: member.accountNumber || null,
+      full_name: member.fullName || '',
+      full_name_np: member.fullNameNp || null,
+      member_code: member.memberCode || member.memberId || null,
+      category_id: member.categoryId || null,
+      category_name: member.categoryName || null,
+      designation: member.designation || '',
+      gender: member.gender || 'Male',
+      dob_bs: member.dobBs || null,
+      dob_ad: validDobAd,
+      blood_group: member.bloodGroup || null,
+      mobile: member.mobile || '',
+      email: member.email || null,
+      pan_no: member.panNo || '',
+      citizenship_no: member.citizenshipNo || null,
+      citizenship_issued_district: member.citizenshipIssuedDistrict || null,
+      citizenship_issued_office: member.citizenshipIssuedOffice || null,
+      citizenship_issued_date_bs: member.citizenshipIssuedDateBs || null,
+      permanent_province: member.permanentProvince || null,
+      permanent_district: member.permanentDistrict || null,
+      permanent_municipality: member.permanentMunicipality || null,
+      permanent_ward: member.permanentWard || null,
+      permanent_tole: member.permanentTole || null,
+      permanent_house_no: member.permanentHouseNo || null,
+      temporary_province: member.temporaryProvince || null,
+      temporary_district: member.temporaryDistrict || null,
+      temporary_municipality: member.temporaryMunicipality || null,
+      temporary_ward: member.temporaryWard || null,
+      temporary_tole: member.temporaryTole || null,
+      is_same_address: member.isSameAddress !== undefined ? Boolean(member.isSameAddress) : true,
+      father_name: member.fatherName || null,
+      mother_name: member.motherName || null,
+      grandfather_name: member.grandfatherName || null,
+      spouse_name: member.spouseName || null,
+      family_type: member.familyType || null,
+      occupation: member.occupation || null,
+      bank_name: member.bankName || null,
+      bank_branch: member.bankBranch || null,
+      bank_account_no: member.bankAccountNo || null,
+      bank_account_type: member.bankAccountType || null,
+      branch_id: member.branchId || 'main',
+      status: member.tenure?.status || 'Active',
+      tenure: member.tenure || {},
+      allowance_config: { ...(member.allowanceConfig || {}), __kymExtra: kymExtra },
+      documents: Array.isArray(member.documents) ? member.documents : [],
+      profile_photo: member.profilePhoto || null,
+      photo_url: member.profilePhoto || null,
+      updated_at: new Date().toISOString()
+    };
+  },
+
+  _mapRowToBoardMember(row: Record<string, unknown>): BoardMember {
+    const rawAllowance = (row.allowance_config && typeof row.allowance_config === 'object')
+      ? { ...(row.allowance_config as Record<string, unknown>) }
+      : {};
+    const kymExtra = (rawAllowance.__kymExtra && typeof rawAllowance.__kymExtra === 'object')
+      ? (rawAllowance.__kymExtra as Record<string, unknown>)
+      : {};
+    delete rawAllowance.__kymExtra;
+
+    const allowanceConfig: BoardMember['allowanceConfig'] = {
+      meetingAllowance: Number(rawAllowance.meetingAllowance) || 0,
+      communicationAllowance: Number(rawAllowance.communicationAllowance) || 0,
+      travelAllowance: Number(rawAllowance.travelAllowance) || 0,
+      refreshmentAllowance: Number(rawAllowance.refreshmentAllowance) || 0,
+      otherAllowance: rawAllowance.otherAllowance !== undefined ? Number(rawAllowance.otherAllowance) : undefined,
+      customTdsRate: rawAllowance.customTdsRate !== undefined ? Number(rawAllowance.customTdsRate) : undefined,
+      isEligibleForAllowance: rawAllowance.isEligibleForAllowance !== undefined ? Boolean(rawAllowance.isEligibleForAllowance) : true
+    };
+
+    const rawTenure = (row.tenure && typeof row.tenure === 'object') ? (row.tenure as Partial<BoardMember['tenure']>) : {};
+    const tenure: BoardMember['tenure'] = {
+      termLabel: rawTenure.termLabel || '',
+      startDateBs: rawTenure.startDateBs || '',
+      oathDateBs: rawTenure.oathDateBs,
+      endDateBs: rawTenure.endDateBs || '',
+      status: rawTenure.status || (String(row.status || 'Active') as BoardMember['tenure']['status']),
+      notes: rawTenure.notes
+    };
+
+    const createdAt = Number(kymExtra.createdAt) || (row.created_at ? new Date(String(row.created_at)).getTime() : Date.now());
+    const updatedAt = Number(kymExtra.updatedAt) || (row.updated_at ? new Date(String(row.updated_at)).getTime() : createdAt);
+
+    return {
+      id: String(row.id || ''),
+      fullName: String(row.full_name || ''),
+      fullNameNp: typeof row.full_name_np === 'string' && row.full_name_np ? row.full_name_np : undefined,
+      memberCode: typeof row.member_code === 'string' && row.member_code ? row.member_code : undefined,
+      registrationDateBs: typeof row.registration_date_bs === 'string' && row.registration_date_bs ? row.registration_date_bs : undefined,
+      memberId: typeof row.member_id === 'string' && row.member_id ? row.member_id : undefined,
+      accountNumber: typeof row.account_number === 'string' && row.account_number ? row.account_number : undefined,
+      categoryId: String(row.category_id || ''),
+      categoryName: String(row.category_name || ''),
+      designation: String(row.designation || ''),
+      gender: (row.gender === 'Female' || row.gender === 'Other') ? row.gender : 'Male',
+      dobBs: typeof row.dob_bs === 'string' && row.dob_bs ? row.dob_bs : undefined,
+      dobAd: typeof row.dob_ad === 'string' && row.dob_ad ? row.dob_ad : undefined,
+      bloodGroup: typeof row.blood_group === 'string' && row.blood_group ? row.blood_group : undefined,
+      maritalStatus: kymExtra.maritalStatus as BoardMember['maritalStatus'],
+      familyType: typeof row.family_type === 'string' && row.family_type ? row.family_type : undefined,
+      additionalFamilyMembers: kymExtra.additionalFamilyMembers as BoardMember['additionalFamilyMembers'],
+      occupation: typeof row.occupation === 'string' && row.occupation ? row.occupation : undefined,
+      occupationDetail: kymExtra.occupationDetail as string | undefined,
+      spouseOccupation: kymExtra.spouseOccupation as string | undefined,
+      earningMemberRelation: kymExtra.earningMemberRelation as string | undefined,
+      earningMemberOccupation: kymExtra.earningMemberOccupation as string | undefined,
+      isHighProfile: kymExtra.isHighProfile as string | undefined,
+      mobile: String(row.mobile || ''),
+      email: typeof row.email === 'string' && row.email ? row.email : undefined,
+      panNo: String(row.pan_no || ''),
+      citizenshipNo: typeof row.citizenship_no === 'string' && row.citizenship_no ? row.citizenship_no : undefined,
+      citizenshipIssuedDistrict: typeof row.citizenship_issued_district === 'string' && row.citizenship_issued_district ? row.citizenship_issued_district : undefined,
+      citizenshipIssuedOffice: typeof row.citizenship_issued_office === 'string' && row.citizenship_issued_office ? row.citizenship_issued_office : undefined,
+      citizenshipIssuedDateBs: typeof row.citizenship_issued_date_bs === 'string' && row.citizenship_issued_date_bs ? row.citizenship_issued_date_bs : undefined,
+      citizenshipIssuedDateAd: kymExtra.citizenshipIssuedDateAd as string | undefined,
+      permanentAddress: kymExtra.permanentAddress as string | undefined,
+      temporaryAddress: kymExtra.temporaryAddress as string | undefined,
+      permanentProvince: typeof row.permanent_province === 'string' && row.permanent_province ? row.permanent_province : undefined,
+      permanentDistrict: typeof row.permanent_district === 'string' && row.permanent_district ? row.permanent_district : undefined,
+      permanentMunicipality: typeof row.permanent_municipality === 'string' && row.permanent_municipality ? row.permanent_municipality : undefined,
+      permanentWard: typeof row.permanent_ward === 'string' && row.permanent_ward ? row.permanent_ward : undefined,
+      permanentTole: typeof row.permanent_tole === 'string' && row.permanent_tole ? row.permanent_tole : undefined,
+      permanentHouseNo: typeof row.permanent_house_no === 'string' && row.permanent_house_no ? row.permanent_house_no : undefined,
+      temporaryProvince: typeof row.temporary_province === 'string' && row.temporary_province ? row.temporary_province : undefined,
+      temporaryDistrict: typeof row.temporary_district === 'string' && row.temporary_district ? row.temporary_district : undefined,
+      temporaryMunicipality: typeof row.temporary_municipality === 'string' && row.temporary_municipality ? row.temporary_municipality : undefined,
+      temporaryWard: typeof row.temporary_ward === 'string' && row.temporary_ward ? row.temporary_ward : undefined,
+      temporaryTole: typeof row.temporary_tole === 'string' && row.temporary_tole ? row.temporary_tole : undefined,
+      isSameAddress: row.is_same_address !== undefined ? Boolean(row.is_same_address) : undefined,
+      workingAreaResidency: kymExtra.workingAreaResidency as string | undefined,
+      voterIdNo: kymExtra.voterIdNo as string | undefined,
+      votingCenter: kymExtra.votingCenter as string | undefined,
+      stayDurationInArea: kymExtra.stayDurationInArea as string | undefined,
+      passportNo: kymExtra.passportNo as string | undefined,
+      cooperativePurpose: kymExtra.cooperativePurpose as string | undefined,
+      isOtherCoopMember: kymExtra.isOtherCoopMember as string | undefined,
+      isFamilyOtherCoopMember: kymExtra.isFamilyOtherCoopMember as string | undefined,
+      annualIncomeRange: kymExtra.annualIncomeRange as string | undefined,
+      annualIncomeSources: kymExtra.annualIncomeSources as BoardMember['annualIncomeSources'],
+      shareAmount: kymExtra.shareAmount as number | string | undefined,
+      savingsAmount: kymExtra.savingsAmount as number | string | undefined,
+      estimatedLoan: kymExtra.estimatedLoan as number | string | undefined,
+      estimatedTransactionsCount: kymExtra.estimatedTransactionsCount as string | undefined,
+      estimatedAnnualDeposit: kymExtra.estimatedAnnualDeposit as string | undefined,
+      selfDeclarationConfirmed: kymExtra.selfDeclarationConfirmed as boolean | undefined,
+      signaturePhoto: kymExtra.signaturePhoto as string | undefined,
+      rightThumbPhoto: kymExtra.rightThumbPhoto as string | undefined,
+      leftThumbPhoto: kymExtra.leftThumbPhoto as string | undefined,
+      fatherName: typeof row.father_name === 'string' && row.father_name ? row.father_name : undefined,
+      motherName: typeof row.mother_name === 'string' && row.mother_name ? row.mother_name : undefined,
+      grandfatherName: typeof row.grandfather_name === 'string' && row.grandfather_name ? row.grandfather_name : undefined,
+      spouseName: typeof row.spouse_name === 'string' && row.spouse_name ? row.spouse_name : undefined,
+      bankName: typeof row.bank_name === 'string' && row.bank_name ? row.bank_name : undefined,
+      bankBranch: typeof row.bank_branch === 'string' && row.bank_branch ? row.bank_branch : undefined,
+      bankAccountNo: typeof row.bank_account_no === 'string' && row.bank_account_no ? row.bank_account_no : undefined,
+      bankAccountType: typeof row.bank_account_type === 'string' && row.bank_account_type ? row.bank_account_type : undefined,
+      profilePhoto: typeof row.profile_photo === 'string' && row.profile_photo
+        ? row.profile_photo
+        : (typeof row.photo_url === 'string' && row.photo_url ? row.photo_url : undefined),
+      documents: Array.isArray(row.documents) ? (row.documents as BoardMember['documents']) : [],
+      tenure,
+      allowanceConfig,
+      branchId: typeof row.branch_id === 'string' && row.branch_id ? row.branch_id : 'main',
+      createdAt,
+      updatedAt
+    };
+  },
+
+  _mapBoardAllowanceSheetToRow(sheet: BoardAllowanceSheet): Record<string, unknown> {
+    return {
+      id: sheet.id,
+      meeting_no: sheet.fiscalYear || '',
+      meeting_date_bs: sheet.dateBs || '',
+      meeting_title: `${sheet.fiscalYear || ''} - ${sheet.month || ''}`.trim() || sheet.id,
+      allowances: Array.isArray(sheet.items) ? sheet.items : [],
+      total_allowance: Number(sheet.totalGross) || 0,
+      tax_deducted: Number(sheet.totalTds) || 0,
+      net_allowance: Number(sheet.totalNet) || 0,
+      prepared_by: sheet.preparedBy || null,
+      approved_by: sheet.approvedBy || null,
+      status: sheet.status || 'Draft',
+      notes: JSON.stringify({
+        fiscalYear: sheet.fiscalYear || '',
+        month: sheet.month || '',
+        paymentFrequency: sheet.paymentFrequency,
+        checkedBy: sheet.checkedBy,
+        remarks: sheet.remarks,
+        createdAt: sheet.createdAt,
+        updatedAt: sheet.updatedAt
+      }),
+      updated_at: new Date().toISOString()
+    };
+  },
+
+  _mapRowToBoardAllowanceSheet(row: Record<string, unknown>): BoardAllowanceSheet {
+    let meta: {
+      fiscalYear?: string;
+      month?: string;
+      paymentFrequency?: BoardAllowanceSheet['paymentFrequency'];
+      checkedBy?: string;
+      remarks?: string;
+      createdAt?: number;
+      updatedAt?: number;
+    } = {};
+    const rawNotes = typeof row.notes === 'string' ? row.notes : '';
+    if (rawNotes.trim().startsWith('{')) {
+      try {
+        meta = JSON.parse(rawNotes);
+      } catch {
+        meta = { remarks: rawNotes };
+      }
+    } else if (rawNotes) {
+      meta = { remarks: rawNotes };
+    }
+    const titleStr = String(row.meeting_title || '');
+    const titleParts = titleStr.split(' - ');
+    const createdAt = Number(meta.createdAt) || (row.created_at ? new Date(String(row.created_at)).getTime() : Date.now());
+    const updatedAt = Number(meta.updatedAt) || (row.updated_at ? new Date(String(row.updated_at)).getTime() : createdAt);
+    return {
+      id: String(row.id || ''),
+      fiscalYear: meta.fiscalYear || String(row.meeting_no || titleParts[0] || ''),
+      month: meta.month || (titleParts[1] || ''),
+      paymentFrequency: meta.paymentFrequency,
+      dateBs: String(row.meeting_date_bs || ''),
+      items: Array.isArray(row.allowances) ? (row.allowances as BoardAllowanceSheet['items']) : [],
+      totalGross: Number(row.total_allowance) || 0,
+      totalTds: Number(row.tax_deducted) || 0,
+      totalNet: Number(row.net_allowance) || 0,
+      status: (row.status === 'Approved' || row.status === 'Disbursed') ? row.status : 'Draft',
+      preparedBy: typeof row.prepared_by === 'string' && row.prepared_by ? row.prepared_by : undefined,
+      checkedBy: meta.checkedBy,
+      approvedBy: typeof row.approved_by === 'string' && row.approved_by ? row.approved_by : undefined,
+      remarks: meta.remarks,
+      createdAt,
+      updatedAt
+    };
+  },
+
   async getBoardCategories(): Promise<BoardCategory[]> {
     return fetchWithCache('board_categories', async () => {
       try {
-        const { data, error } = await supabase.from('settings').select('*').eq('id', 'saccos_board_categories').single();
-        if (error || !data?.data) {
-          return getLocalDB<BoardCategory[]>('board_categories', []);
+        const { data, error } = await supabase
+          .from('board_categories')
+          .select('*')
+          .order('sort_order', { ascending: true });
+        if (!error && Array.isArray(data)) {
+          const mapped = (data as Record<string, unknown>[]).map(r => this._mapRowToBoardCategory(r));
+          saveLocalDB('board_categories', mapped);
+          return mapped;
         }
-        return data.data as BoardCategory[];
+        return getLocalDB<BoardCategory[]>('board_categories', []);
       } catch {
         return getLocalDB<BoardCategory[]>('board_categories', []);
       }
@@ -7380,13 +7831,25 @@ export const supabaseService = {
     saveLocalDB('board_categories', updated);
 
     try {
-      await supabase.from('settings').upsert({
-        id: 'saccos_board_categories',
-        data: updated,
-        updated_at: new Date().toISOString()
-      });
+      const { error } = await supabase
+        .from('board_categories')
+        .upsert(this._mapBoardCategoryToRow(category), { onConflict: 'id' });
+      if (error) console.warn('Failed to save board category to board_categories:', error.message);
     } catch (e) {
       console.warn('Failed to save board category to Supabase, saved locally:', e);
+    }
+  },
+
+  async saveBoardCategories(categories: BoardCategory[]): Promise<void> {
+    invalidateMemoryCache('board_categories');
+    saveLocalDB('board_categories', categories);
+    if (!categories.length) return;
+    try {
+      const rows = categories.map(c => this._mapBoardCategoryToRow(c));
+      const { error } = await supabase.from('board_categories').upsert(rows, { onConflict: 'id' });
+      if (error) console.warn('Failed to bulk save board categories:', error.message);
+    } catch (e) {
+      console.warn('Failed to bulk save board categories:', e);
     }
   },
 
@@ -7397,11 +7860,8 @@ export const supabaseService = {
     saveLocalDB('board_categories', updated);
 
     try {
-      await supabase.from('settings').upsert({
-        id: 'saccos_board_categories',
-        data: updated,
-        updated_at: new Date().toISOString()
-      });
+      const { error } = await supabase.from('board_categories').delete().eq('id', id);
+      if (error) console.warn('Failed to delete board category from board_categories:', error.message);
     } catch (e) {
       console.warn('Failed to delete board category from Supabase, updated locally:', e);
     }
@@ -7410,11 +7870,16 @@ export const supabaseService = {
   async getBoardDesignations(): Promise<BoardDesignation[]> {
     return fetchWithCache('board_designations', async () => {
       try {
-        const { data, error } = await supabase.from('settings').select('*').eq('id', 'saccos_board_designations').single();
-        if (error || !data?.data) {
-          return getLocalDB<BoardDesignation[]>('board_designations', []);
+        const { data, error } = await supabase
+          .from('board_designations')
+          .select('*')
+          .order('rank', { ascending: true });
+        if (!error && Array.isArray(data)) {
+          const mapped = (data as Record<string, unknown>[]).map(r => this._mapRowToBoardDesignation(r));
+          saveLocalDB('board_designations', mapped);
+          return mapped;
         }
-        return data.data as BoardDesignation[];
+        return getLocalDB<BoardDesignation[]>('board_designations', []);
       } catch {
         return getLocalDB<BoardDesignation[]>('board_designations', []);
       }
@@ -7428,13 +7893,25 @@ export const supabaseService = {
     saveLocalDB('board_designations', updated);
 
     try {
-      await supabase.from('settings').upsert({
-        id: 'saccos_board_designations',
-        data: updated,
-        updated_at: new Date().toISOString()
-      });
+      const { error } = await supabase
+        .from('board_designations')
+        .upsert(this._mapBoardDesignationToRow(designation), { onConflict: 'id' });
+      if (error) console.warn('Failed to save board designation to board_designations:', error.message);
     } catch (e) {
       console.warn('Failed to save board designation to Supabase, saved locally:', e);
+    }
+  },
+
+  async saveBoardDesignations(designations: BoardDesignation[]): Promise<void> {
+    invalidateMemoryCache('board_designations');
+    saveLocalDB('board_designations', designations);
+    if (!designations.length) return;
+    try {
+      const rows = designations.map(d => this._mapBoardDesignationToRow(d));
+      const { error } = await supabase.from('board_designations').upsert(rows, { onConflict: 'id' });
+      if (error) console.warn('Failed to bulk save board designations:', error.message);
+    } catch (e) {
+      console.warn('Failed to bulk save board designations:', e);
     }
   },
 
@@ -7445,11 +7922,8 @@ export const supabaseService = {
     saveLocalDB('board_designations', updated);
 
     try {
-      await supabase.from('settings').upsert({
-        id: 'saccos_board_designations',
-        data: updated,
-        updated_at: new Date().toISOString()
-      });
+      const { error } = await supabase.from('board_designations').delete().eq('id', id);
+      if (error) console.warn('Failed to delete board designation from board_designations:', error.message);
     } catch (e) {
       console.warn('Failed to delete board designation from Supabase, updated locally:', e);
     }
@@ -7458,10 +7932,14 @@ export const supabaseService = {
   async getBoardMembers(branchId?: string): Promise<BoardMember[]> {
     return fetchWithCache(`board_members_${branchId || 'all'}`, async () => {
       try {
-        const { data, error } = await supabase.from('settings').select('*').eq('id', 'saccos_board_members').single();
+        const { data, error } = await supabase
+          .from('board_members')
+          .select('*')
+          .order('created_at', { ascending: false });
         let list: BoardMember[] = [];
-        if (!error && data?.data && Array.isArray(data.data)) {
-          list = data.data as BoardMember[];
+        if (!error && Array.isArray(data)) {
+          list = (data as Record<string, unknown>[]).map(r => this._mapRowToBoardMember(r));
+          saveLocalDB('board_members', list);
         } else {
           list = getLocalDB<BoardMember[]>('board_members', []);
         }
@@ -7486,33 +7964,25 @@ export const supabaseService = {
     saveLocalDB('board_members', updated);
 
     try {
-      await supabase.from('settings').upsert({
-        id: 'saccos_board_members',
-        data: updated,
-        updated_at: new Date().toISOString()
-      });
-      // Also sync to dedicated board_members table
-      await supabase.from('board_members').upsert({
-        id: member.id,
-        member_code: member.memberCode || member.memberId,
-        full_name: member.fullName,
-        full_name_np: member.fullNameNp || member.fullName,
-        category_id: member.categoryId,
-        category_name: member.categoryName,
-        designation: member.designation,
-        mobile: member.mobile,
-        email: member.email,
-        citizenship_no: member.citizenshipNo,
-        branch_id: member.branchId || 'main',
-        status: member.status || 'Active',
-        tenure: member.tenure || {},
-        allowance_config: member.allowanceConfig || {},
-        documents: member.documents || [],
-        notes: member.notes,
-        updated_at: new Date().toISOString()
-      });
+      const { error } = await supabase
+        .from('board_members')
+        .upsert(this._mapBoardMemberToRow(member), { onConflict: 'id' });
+      if (error) console.warn('Failed to save board member to board_members:', error.message);
     } catch (e) {
       console.warn('Failed to save board member to Supabase, saved locally:', e);
+    }
+  },
+
+  async saveBoardMembers(members: BoardMember[]): Promise<void> {
+    invalidateMemoryCache('board_members');
+    saveLocalDB('board_members', members);
+    if (!members.length) return;
+    try {
+      const rows = members.map(m => this._mapBoardMemberToRow(m));
+      const { error } = await supabase.from('board_members').upsert(rows, { onConflict: 'id' });
+      if (error) console.warn('Failed to bulk save board members:', error.message);
+    } catch (e) {
+      console.warn('Failed to bulk save board members:', e);
     }
   },
 
@@ -7523,12 +7993,8 @@ export const supabaseService = {
     saveLocalDB('board_members', updated);
 
     try {
-      await supabase.from('settings').upsert({
-        id: 'saccos_board_members',
-        data: updated,
-        updated_at: new Date().toISOString()
-      });
-      await supabase.from('board_members').delete().eq('id', id);
+      const { error } = await supabase.from('board_members').delete().eq('id', id);
+      if (error) console.warn('Failed to delete board member from board_members:', error.message);
     } catch (e) {
       console.warn('Failed to delete board member from Supabase, updated locally:', e);
     }
@@ -7537,11 +8003,16 @@ export const supabaseService = {
   async getBoardAllowanceSheets(): Promise<BoardAllowanceSheet[]> {
     return fetchWithCache('board_allowance_sheets', async () => {
       try {
-        const { data, error } = await supabase.from('settings').select('*').eq('id', 'saccos_board_allowance_sheets').single();
-        if (error || !data?.data) {
-          return getLocalDB<BoardAllowanceSheet[]>('board_allowance_sheets', []);
+        const { data, error } = await supabase
+          .from('board_allowance_sheets')
+          .select('*')
+          .order('created_at', { ascending: false });
+        if (!error && Array.isArray(data)) {
+          const mapped = (data as Record<string, unknown>[]).map(r => this._mapRowToBoardAllowanceSheet(r));
+          saveLocalDB('board_allowance_sheets', mapped);
+          return mapped;
         }
-        return data.data as BoardAllowanceSheet[];
+        return getLocalDB<BoardAllowanceSheet[]>('board_allowance_sheets', []);
       } catch {
         return getLocalDB<BoardAllowanceSheet[]>('board_allowance_sheets', []);
       }
@@ -7555,13 +8026,25 @@ export const supabaseService = {
     saveLocalDB('board_allowance_sheets', updated);
 
     try {
-      await supabase.from('settings').upsert({
-        id: 'saccos_board_allowance_sheets',
-        data: updated,
-        updated_at: new Date().toISOString()
-      });
+      const { error } = await supabase
+        .from('board_allowance_sheets')
+        .upsert(this._mapBoardAllowanceSheetToRow(sheet), { onConflict: 'id' });
+      if (error) console.warn('Failed to save board allowance sheet to board_allowance_sheets:', error.message);
     } catch (e) {
       console.warn('Failed to save board allowance sheet to Supabase, saved locally:', e);
+    }
+  },
+
+  async saveBoardAllowanceSheets(sheets: BoardAllowanceSheet[]): Promise<void> {
+    invalidateMemoryCache('board_allowance_sheets');
+    saveLocalDB('board_allowance_sheets', sheets);
+    if (!sheets.length) return;
+    try {
+      const rows = sheets.map(s => this._mapBoardAllowanceSheetToRow(s));
+      const { error } = await supabase.from('board_allowance_sheets').upsert(rows, { onConflict: 'id' });
+      if (error) console.warn('Failed to bulk save board allowance sheets:', error.message);
+    } catch (e) {
+      console.warn('Failed to bulk save board allowance sheets:', e);
     }
   },
 
@@ -7572,11 +8055,8 @@ export const supabaseService = {
     saveLocalDB('board_allowance_sheets', updated);
 
     try {
-      await supabase.from('settings').upsert({
-        id: 'saccos_board_allowance_sheets',
-        data: updated,
-        updated_at: new Date().toISOString()
-      });
+      const { error } = await supabase.from('board_allowance_sheets').delete().eq('id', id);
+      if (error) console.warn('Failed to delete board allowance sheet from board_allowance_sheets:', error.message);
     } catch (e) {
       console.warn('Failed to delete board allowance sheet from Supabase, updated locally:', e);
     }
@@ -7584,7 +8064,41 @@ export const supabaseService = {
 
   // ----------------------------------------------------
   // Holiday Management & Branch Operational Status Hub
+  // (Dedicated tables: holidays, branch_operational_status, branch_operational_logs)
   // ----------------------------------------------------
+  _mapHolidayToRow(holiday: AppHoliday): Record<string, unknown> {
+    const validDateAd = typeof holiday.dateAd === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(holiday.dateAd.trim())
+      ? holiday.dateAd.trim()
+      : null;
+    return {
+      id: holiday.id,
+      title: holiday.title || '',
+      date_bs: holiday.dateBs || '',
+      date_ad: validDateAd,
+      type: holiday.type || 'Public Holiday',
+      branch_id: holiday.branchId || 'all',
+      description: holiday.description || '',
+      is_recurring: Boolean(holiday.isRecurringSaturday),
+      created_by: holiday.createdBy || null,
+      updated_at: new Date().toISOString()
+    };
+  },
+
+  _mapRowToHoliday(row: Record<string, unknown>): AppHoliday {
+    return {
+      id: String(row.id || ''),
+      title: String(row.title || ''),
+      dateBs: String(row.date_bs || ''),
+      dateAd: typeof row.date_ad === 'string' && row.date_ad ? row.date_ad : undefined,
+      type: (row.type as AppHoliday['type']) || 'Public Holiday',
+      branchId: String(row.branch_id || 'all'),
+      description: typeof row.description === 'string' ? row.description : '',
+      isRecurringSaturday: Boolean(row.is_recurring),
+      createdBy: typeof row.created_by === 'string' && row.created_by ? row.created_by : undefined,
+      createdAt: typeof row.created_at === 'string' ? row.created_at : undefined
+    };
+  },
+
   async getHolidays(): Promise<AppHoliday[]> {
     return fetchWithCache('app_holidays', async () => {
       const DEFAULT_NEPALI_HOLIDAYS: AppHoliday[] = [
@@ -7602,104 +8116,100 @@ export const supabaseService = {
       ];
 
       try {
-        const { data, error } = await supabase.from('settings').select('*').eq('id', 'saccos_app_holidays').single();
-        if (!error && Array.isArray(data?.data) && data.data.length > 0) {
-          saveLocalDB('app_holidays', data.data);
-          return data.data as AppHoliday[];
+        const { data, error } = await supabase
+          .from('holidays')
+          .select('*')
+          .order('date_bs', { ascending: true });
+        if (!error && Array.isArray(data)) {
+          if (data.length > 0) {
+            const mapped = (data as Record<string, unknown>[]).map(r => this._mapRowToHoliday(r));
+            saveLocalDB('app_holidays', mapped);
+            return mapped;
+          }
+          // Empty table: seed default Nepali holidays directly into dedicated holidays table
+          saveLocalDB('app_holidays', DEFAULT_NEPALI_HOLIDAYS);
+          await supabase
+            .from('holidays')
+            .upsert(DEFAULT_NEPALI_HOLIDAYS.map(h => this._mapHolidayToRow(h)), { onConflict: 'id' })
+            .then(() => undefined, () => undefined);
+          return DEFAULT_NEPALI_HOLIDAYS;
         }
       } catch (e) {
-        console.warn('Error fetching holidays from settings:', e);
+        console.warn('Error fetching holidays from holidays table:', e);
       }
 
       const local = getLocalDB<AppHoliday[]>('app_holidays', []);
       if (local && local.length > 0) return local;
-
-      // Seed defaults
       saveLocalDB('app_holidays', DEFAULT_NEPALI_HOLIDAYS);
-      try {
-        await supabase.from('settings').upsert({
-          id: 'saccos_app_holidays',
-          data: DEFAULT_NEPALI_HOLIDAYS,
-          updated_at: new Date().toISOString()
-        });
-      } catch (e) {
-        console.warn("Notice: seed holidays cloud sync skipped:", e);
-      }
       return DEFAULT_NEPALI_HOLIDAYS;
-    }, { ttlMs: 30000, fallbackLocalKey: 'app_holidays' });
+    }, { ttlMs: 600000, fallbackLocalKey: 'app_holidays' });
   },
 
   async saveHoliday(holiday: AppHoliday): Promise<void> {
     invalidateMemoryCache('app_holidays');
-    const existing = await this.getHolidays();
+    invalidateMemoryCache('branch_operational_statuses');
+    const existing = getLocalDB<AppHoliday[]>('app_holidays', []);
     const updated = [holiday, ...existing.filter(h => h.id !== holiday.id)];
     saveLocalDB('app_holidays', updated);
 
     try {
-      await supabase.from('settings').upsert({
-        id: 'saccos_app_holidays',
-        data: updated,
-        updated_at: new Date().toISOString()
-      });
-      // Also dual-save into daily_data as backup
-      await supabase.from('daily_data').upsert({
-        id: 'HOLIDAYS_STORE',
-        data: { holidays: updated },
-        updated_at: new Date().toISOString()
-      });
-      // Also sync to dedicated holidays table if present
-      await supabase.from('holidays').upsert({
-        id: holiday.id,
-        title: holiday.title,
-        date_bs: holiday.dateBs,
-        type: holiday.type,
-        branch_id: holiday.branchId || 'all',
-        description: holiday.description || '',
-        updated_at: new Date().toISOString()
-      });
+      const { error } = await supabase
+        .from('holidays')
+        .upsert(this._mapHolidayToRow(holiday), { onConflict: 'id' });
+      if (error) console.warn('Failed to save holiday to holidays table:', error.message);
     } catch (e) {
       console.warn('Failed to save holiday to cloud, cached locally:', e);
     }
   },
 
+  async saveHolidays(holidays: AppHoliday[]): Promise<void> {
+    invalidateMemoryCache('app_holidays');
+    invalidateMemoryCache('branch_operational_statuses');
+    saveLocalDB('app_holidays', holidays);
+    if (!holidays.length) return;
+    try {
+      const rows = holidays.map(h => this._mapHolidayToRow(h));
+      const { error } = await supabase.from('holidays').upsert(rows, { onConflict: 'id' });
+      if (error) console.warn('Failed to bulk save holidays:', error.message);
+    } catch (e) {
+      console.warn('Failed to bulk save holidays:', e);
+    }
+  },
+
   async deleteHoliday(id: string): Promise<void> {
     invalidateMemoryCache('app_holidays');
-    const existing = await this.getHolidays();
+    invalidateMemoryCache('branch_operational_statuses');
+    const existing = getLocalDB<AppHoliday[]>('app_holidays', []);
     const updated = existing.filter(h => h.id !== id);
     saveLocalDB('app_holidays', updated);
 
     try {
-      await supabase.from('settings').upsert({
-        id: 'saccos_app_holidays',
-        data: updated,
-        updated_at: new Date().toISOString()
-      });
-      await supabase.from('daily_data').upsert({
-        id: 'HOLIDAYS_STORE',
-        data: { holidays: updated },
-        updated_at: new Date().toISOString()
-      });
-      await supabase.from('holidays').delete().eq('id', id);
+      const { error } = await supabase.from('holidays').delete().eq('id', id);
+      if (error) console.warn('Failed to delete holiday from holidays table:', error.message);
     } catch (e) {
       console.warn('Failed to delete holiday in cloud, cached locally:', e);
     }
   },
 
   async getWeekendDays(): Promise<number[]> {
-    try {
-      const { data } = await supabase.from('settings').select('*').eq('id', 'saccos_weekend_days').maybeSingle();
-      if (data?.data && Array.isArray(data.data)) {
-        saveLocalDB('weekend_days', data.data);
-        return data.data as number[];
+    return fetchWithCache('weekend_days', async () => {
+      try {
+        const { data } = await supabase.from('settings').select('data').eq('id', 'saccos_weekend_days').maybeSingle();
+        if (data?.data && Array.isArray(data.data)) {
+          saveLocalDB('weekend_days', data.data);
+          return data.data as number[];
+        }
+      } catch (e) {
+        console.warn('Failed to load weekend days from cloud:', e);
       }
-    } catch (e) {
-      console.warn('Failed to load weekend days from cloud:', e);
-    }
-    const local = getLocalDB<number[]>('weekend_days', [6]);
-    return (local && local.length > 0) ? local : [6]; // 6 is Saturday
+      const local = getLocalDB<number[]>('weekend_days', [6]);
+      return (local && local.length > 0) ? local : [6]; // 6 is Saturday
+    }, { ttlMs: 600000, fallbackLocalKey: 'weekend_days', defaultVal: [6] });
   },
 
   async saveWeekendDays(days: number[]): Promise<void> {
+    invalidateMemoryCache('weekend_days');
+    invalidateMemoryCache('branch_operational_statuses');
     saveLocalDB('weekend_days', days);
     try {
       await supabase.from('settings').upsert({
@@ -7714,139 +8224,159 @@ export const supabaseService = {
 
   async getBranchOperationalStatuses(): Promise<Record<string, BranchOperationalStatus>> {
     const todayBs = new NepaliDate().format('YYYY-MM-DD');
-    const weekendDays = await this.getWeekendDays();
-    const isWeekend = weekendDays.includes(new NepaliDate().getDay());
+    return fetchWithCache(`branch_operational_statuses_${todayBs}`, async () => {
+      const weekendDays = await this.getWeekendDays();
+      const isWeekend = weekendDays.includes(new NepaliDate().getDay());
 
-    // Load registered holidays
-    const holidays = await this.getHolidays();
-    const todayHolidays = holidays.filter(h => h.dateBs === todayBs);
+      // Load registered holidays
+      const holidays = await this.getHolidays();
+      const todayHolidays = holidays.filter(h => h.dateBs === todayBs);
 
-    type StoredStatusEntry = {
-      status?: BranchOperationalStatus;
-      dateBs?: string;
-      notes?: string;
-      updatedAt?: number;
-      headOfficeOpenedAfterAllEndAt?: number;
-    };
+      type StoredStatusEntry = {
+        status?: BranchOperationalStatus;
+        dateBs?: string;
+        notes?: string;
+        updatedAt?: number;
+        headOfficeOpenedAfterAllEndAt?: number;
+      };
 
-    // Load manual overrides if any (with timestamp comparison so local/cloud stay coherent)
-    const manualOverrides: Record<string, BranchOperationalStatus> = {};
-    const mergedRecordsForToday: Record<string, StoredStatusEntry> = {};
-    let hadStaleLocalDate = false;
-    try {
-      const local = getLocalDB<Record<string, StoredStatusEntry>>('branch_manual_statuses', {});
-      Object.keys(local).forEach(bId => {
-        const rec = local[bId];
-        if (!rec) return;
-        if (bId === '__cycleMeta') {
-          if (rec.dateBs === todayBs) {
-            mergedRecordsForToday.__cycleMeta = rec;
-          } else {
-            hadStaleLocalDate = true;
-          }
-          return;
-        }
-        if (rec.dateBs === todayBs && rec.status) {
-          mergedRecordsForToday[bId] = rec;
-          manualOverrides[bId] = rec.status;
-        } else if (rec.dateBs && rec.dateBs !== todayBs) {
-          hadStaleLocalDate = true;
-        }
-      });
-
-      const { data } = await supabase.from('settings').select('*').eq('id', 'saccos_branch_operational_statuses').maybeSingle();
-      if (data?.data && typeof data.data === 'object') {
-        const cloudRecords = data.data as Record<string, StoredStatusEntry>;
-        let changedFromCloud = false;
-        Object.keys(cloudRecords).forEach(bId => {
-          const cloudRec = cloudRecords[bId];
-          if (!cloudRec) return;
+      const manualOverrides: Record<string, BranchOperationalStatus> = {};
+      const mergedRecordsForToday: Record<string, StoredStatusEntry> = {};
+      let hadStaleLocalDate = false;
+      try {
+        const local = getLocalDB<Record<string, StoredStatusEntry>>('branch_manual_statuses', {});
+        Object.keys(local).forEach(bId => {
+          const rec = local[bId];
+          if (!rec) return;
           if (bId === '__cycleMeta') {
-            if (cloudRec.dateBs === todayBs) {
-              const localCycleTs = Number(mergedRecordsForToday.__cycleMeta?.headOfficeOpenedAfterAllEndAt || 0);
-              const cloudCycleTs = Number(cloudRec.headOfficeOpenedAfterAllEndAt || 0);
-              if (cloudCycleTs > localCycleTs) {
-                mergedRecordsForToday.__cycleMeta = cloudRec;
-                changedFromCloud = true;
-              }
+            if (rec.dateBs === todayBs) {
+              mergedRecordsForToday.__cycleMeta = rec;
+            } else {
+              hadStaleLocalDate = true;
             }
             return;
           }
-          if (cloudRec.dateBs === todayBs && cloudRec.status) {
-            const localRec = mergedRecordsForToday[bId];
-            const cloudTs = Number(cloudRec.updatedAt || 0);
-            const localTs = Number(localRec?.updatedAt || 0);
-            if (!localRec || cloudTs >= localTs) {
-              if (localRec?.status !== cloudRec.status) changedFromCloud = true;
-              mergedRecordsForToday[bId] = cloudRec;
-              manualOverrides[bId] = cloudRec.status;
-            }
+          if (rec.dateBs === todayBs && rec.status) {
+            mergedRecordsForToday[bId] = rec;
+            manualOverrides[bId] = rec.status;
+          } else if (rec.dateBs && rec.dateBs !== todayBs) {
+            hadStaleLocalDate = true;
           }
         });
-        if (Object.keys(mergedRecordsForToday).length > 0 || hadStaleLocalDate) {
+
+        // Query ONLY today's operational status rows and required columns to minimize egress
+        const { data: rows, error } = await supabase
+          .from('branch_operational_status')
+          .select('branch_id, status, date_bs, notes, updated_at')
+          .eq('date_bs', todayBs);
+        if (!error && Array.isArray(rows)) {
+          let changedFromCloud = false;
+          (rows as Record<string, unknown>[]).forEach(row => {
+            const bId = String(row.branch_id || '');
+            const rowDateBs = String(row.date_bs || '');
+            if (!bId || rowDateBs !== todayBs) return;
+
+            if (bId === '__cycleMeta') {
+              let cloudCycleTs = 0;
+              try {
+                const parsed = JSON.parse(String(row.notes || '{}')) as { headOfficeOpenedAfterAllEndAt?: number };
+                cloudCycleTs = Number(parsed?.headOfficeOpenedAfterAllEndAt || 0);
+              } catch {
+                cloudCycleTs = 0;
+              }
+              const localCycleTs = Number(mergedRecordsForToday.__cycleMeta?.headOfficeOpenedAfterAllEndAt || 0);
+              if (cloudCycleTs > localCycleTs) {
+                mergedRecordsForToday.__cycleMeta = {
+                  dateBs: todayBs,
+                  headOfficeOpenedAfterAllEndAt: cloudCycleTs
+                };
+                changedFromCloud = true;
+              }
+              return;
+            }
+
+            const cloudStatus = row.status as BranchOperationalStatus | undefined;
+            if (!cloudStatus) return;
+            const cloudTs = row.updated_at ? new Date(String(row.updated_at)).getTime() : 0;
+            const localRec = mergedRecordsForToday[bId];
+            const localTs = Number(localRec?.updatedAt || 0);
+            if (!localRec || cloudTs >= localTs) {
+              if (localRec?.status !== cloudStatus) changedFromCloud = true;
+              mergedRecordsForToday[bId] = {
+                status: cloudStatus,
+                dateBs: rowDateBs,
+                notes: typeof row.notes === 'string' ? row.notes : undefined,
+                updatedAt: cloudTs || Date.now()
+              };
+              manualOverrides[bId] = cloudStatus;
+            }
+          });
+
+          if (Object.keys(mergedRecordsForToday).length > 0 || hadStaleLocalDate) {
+            saveLocalDB('branch_manual_statuses', mergedRecordsForToday);
+          }
+          if ((changedFromCloud || hadStaleLocalDate) && typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('branchDayStatusChanged', { detail: { dateBs: todayBs } }));
+          }
+        } else if (hadStaleLocalDate) {
           saveLocalDB('branch_manual_statuses', mergedRecordsForToday);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('branchDayStatusChanged', { detail: { dateBs: todayBs } }));
+          }
         }
-        if ((changedFromCloud || hadStaleLocalDate) && typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('branchDayStatusChanged', { detail: { dateBs: todayBs } }));
+      } catch (e) {
+        console.warn('Notice: branch operational status read skipped:', e);
+      }
+
+      // All known branches (standard + registered active branches)
+      const branchIdSet = new Set<string>(['main', 'sahodba', 'pipra', 'parsa']);
+      const localBranches = getLocalDB<Branch[]>('branches', []);
+      (localBranches || []).forEach(b => {
+        if (b && b.status !== 'Inactive') {
+          branchIdSet.add(normalizeBranchId(b.id || b.name));
         }
-      } else if (hadStaleLocalDate) {
-        saveLocalDB('branch_manual_statuses', mergedRecordsForToday);
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('branchDayStatusChanged', { detail: { dateBs: todayBs } }));
-        }
-      }
-    } catch (e) {
-      console.warn("Notice: branch operational status read skipped:", e);
-    }
+      });
+      const branchIds = Array.from(branchIdSet);
+      const result: Record<string, BranchOperationalStatus> = {};
 
-    // All known branches (standard + registered active branches)
-    const branchIdSet = new Set<string>(['main', 'sahodba', 'pipra', 'parsa']);
-    const localBranches = getLocalDB<Branch[]>('branches', []);
-    (localBranches || []).forEach(b => {
-      if (b && b.status !== 'Inactive') {
-        branchIdSet.add(normalizeBranchId(b.id || b.name));
-      }
-    });
-    const branchIds = Array.from(branchIdSet);
-    const result: Record<string, BranchOperationalStatus> = {};
+      // Get daily data from local cache or memory
+      const localDaily = getLocalDB<Record<string, DailyData>>('daily_data', {});
 
-    // Get daily data from local cache or memory
-    const localDaily = getLocalDB<Record<string, DailyData>>('daily_data', {});
-
-    branchIds.forEach(bId => {
-      // 1. Manual override takes highest precedence if set for today
-      if (manualOverrides[bId]) {
-        result[bId] = manualOverrides[bId];
-        return;
-      }
-
-      // 2. Check if today is a holiday for this branch
-      const branchHoliday = todayHolidays.find(h => h.branchId === 'all' || normalizeBranchId(h.branchId) === normalizeBranchId(bId));
-      if (branchHoliday || isWeekend) {
-        result[bId] = 'HOLIDAY';
-        return;
-      }
-
-      // 3. Check activity in today's daily_data
-      const todayKey = `${todayBs}_${bId}`;
-      const dayData = localDaily[todayKey] || localDaily[todayBs];
-
-      if (dayData && normalizeBranchId(dayData.branchId || 'main') === normalizeBranchId(bId)) {
-        const txCount = (dayData.transactions?.length || 0) + (dayData.officeTransactions?.length || 0) + (dayData.remittances?.length || 0);
-        const hasDeno = (dayData.denominations?.length || 0) > 0;
-        const hasVault = (dayData.vaultTransactions?.length || 0) > 0;
-
-        if (txCount > 0 || hasDeno || hasVault) {
-          result[bId] = 'LIVE';
+      branchIds.forEach(bId => {
+        // 1. Manual override takes highest precedence if set for today
+        if (manualOverrides[bId]) {
+          result[bId] = manualOverrides[bId];
           return;
         }
-      }
 
-      // 4. Default business status: Open
-      result[bId] = 'OPEN';
-    });
+        // 2. Check if today is a holiday for this branch
+        const branchHoliday = todayHolidays.find(h => h.branchId === 'all' || normalizeBranchId(h.branchId) === normalizeBranchId(bId));
+        if (branchHoliday || isWeekend) {
+          result[bId] = 'HOLIDAY';
+          return;
+        }
 
-    return result;
+        // 3. Check activity in today's daily_data
+        const todayKey = `${todayBs}_${bId}`;
+        const dayData = localDaily[todayKey] || localDaily[todayBs];
+
+        if (dayData && normalizeBranchId(dayData.branchId || 'main') === normalizeBranchId(bId)) {
+          const txCount = (dayData.transactions?.length || 0) + (dayData.officeTransactions?.length || 0) + (dayData.remittances?.length || 0);
+          const hasDeno = (dayData.denominations?.length || 0) > 0;
+          const hasVault = (dayData.vaultTransactions?.length || 0) > 0;
+
+          if (txCount > 0 || hasDeno || hasVault) {
+            result[bId] = 'LIVE';
+            return;
+          }
+        }
+
+        // 4. Default business status: Open
+        result[bId] = 'OPEN';
+      });
+
+      return result;
+    }, { ttlMs: 120000 });
   },
 
   async setBranchOperationalStatus(
@@ -7855,6 +8385,7 @@ export const supabaseService = {
     notes?: string,
     options?: { recordHeadOfficeCycle?: boolean }
   ): Promise<void> {
+    invalidateMemoryCache('branch_operational_statuses');
     const todayBs = new NepaliDate().format('YYYY-MM-DD');
     const normBranch = normalizeBranchId(branchId);
     type StoredStatusEntry = {
@@ -7876,9 +8407,11 @@ export const supabaseService = {
     });
 
     const nowTs = Date.now();
+    const nowIso = new Date(nowTs).toISOString();
     cleanedForToday[normBranch] = { status, dateBs: todayBs, notes, updatedAt: nowTs };
 
-    if (normBranch === 'main' && (status === 'OPEN' || status === 'LIVE') && options?.recordHeadOfficeCycle) {
+    const recordCycleMeta = normBranch === 'main' && (status === 'OPEN' || status === 'LIVE') && Boolean(options?.recordHeadOfficeCycle);
+    if (recordCycleMeta) {
       cleanedForToday.__cycleMeta = {
         dateBs: todayBs,
         headOfficeOpenedAfterAllEndAt: nowTs
@@ -7895,26 +8428,35 @@ export const supabaseService = {
     }
 
     try {
-      await supabase.from('settings').upsert({
-        id: 'saccos_branch_operational_statuses',
-        data: cleanedForToday,
-        updated_at: new Date().toISOString()
-      });
-      // Also sync to dedicated operational status & audit logs tables
-      await supabase.from('branch_operational_status').upsert({
-        branch_id: normBranch,
-        status: status,
-        date_bs: todayBs,
-        notes: notes || '',
-        updated_at: new Date().toISOString()
-      });
+      const statusRows: Array<Record<string, unknown>> = [
+        {
+          branch_id: normBranch,
+          status: status,
+          date_bs: todayBs,
+          notes: notes || '',
+          opened_at: (status === 'OPEN' || status === 'LIVE') ? nowIso : undefined,
+          ended_at: (status === 'END' || status === 'CLOSED') ? nowIso : undefined,
+          updated_at: nowIso
+        }
+      ];
+      if (recordCycleMeta) {
+        statusRows.push({
+          branch_id: '__cycleMeta',
+          status: 'OPEN',
+          date_bs: todayBs,
+          notes: JSON.stringify({ headOfficeOpenedAfterAllEndAt: nowTs }),
+          updated_at: nowIso
+        });
+      }
+
+      await supabase.from('branch_operational_status').upsert(statusRows, { onConflict: 'branch_id' });
       await supabase.from('branch_operational_logs').insert({
         branch_id: normBranch,
         action: (status === 'END' || status === 'CLOSED') ? 'DAY_END' : 'DAY_OPEN',
         status: status,
         date_bs: todayBs,
         notes: notes || '',
-        timestamp: new Date().toISOString()
+        timestamp: nowIso
       });
     } catch (e) {
       console.warn('Failed to sync branch operational status to cloud:', e);
@@ -8143,6 +8685,647 @@ export const supabaseService = {
       console.error('syncAllRemittanceToSupabase exception:', err);
       return { success: false, count: 0, error: errObj?.message || String(err) };
     }
+  },
+
+  async cleanupRedundantSupabaseDumps(): Promise<{
+    migrated: Record<string, number>;
+    deletedDailyDataKeys: string[];
+    deletedSettingsKeys: string[];
+    errors: string[];
+  }> {
+    const migrated: Record<string, number> = {};
+    const deletedDailyDataKeys: string[] = [];
+    const deletedSettingsKeys: string[] = [];
+    const errors: string[] = [];
+
+    const LEGACY_DAILY_KEYS = [
+      'OFFICE_EXPENSES_STORE',
+      'FIXED_OFFICE_EXPENSE_CONFIGS',
+      'SAVED_EXPENSE_SHEETS_STORE',
+      'FD_RECORDS_STORE',
+      'HOLIDAYS_STORE',
+      'APP_HOLIDAYS_STORE',
+      'DEPRECIATION_STORE',
+      'depreciation_registry_v1',
+      'POPUP_NOTICES_STORE',
+      'MF_ACTIVE_LOANS_STORE',
+      'MF_CLOSED_LOANS_ARCHIVE'
+    ];
+
+    const LEGACY_SETTINGS_KEYS = [
+      'saccos_chat_messages_store',
+      'saccos_board_categories',
+      'saccos_board_designations',
+      'saccos_board_members',
+      'saccos_board_allowance_sheets',
+      'saccos_app_holidays',
+      'saccos_branch_operational_statuses',
+      'saccos_branches_meta',
+      'saccos_saving_products',
+      'saccos_loan_products',
+      'employee_kyc_store'
+    ];
+
+    const fetchExistingIds = async (table: string, idCol = 'id'): Promise<Set<string> | null> => {
+      const { data, error } = await supabase.from(table).select(idCol);
+      if (error || !Array.isArray(data)) {
+        errors.push(`Could not inspect ${table}: ${error?.message || 'unknown error'}`);
+        return null;
+      }
+      return new Set(
+        (data as Record<string, unknown>[])
+          .map(r => String(r[idCol] || '').trim())
+          .filter(Boolean)
+      );
+    };
+
+    // 1. Inspect, migrate missing items, and delete legacy JSON dumps from daily_data
+    try {
+      const { data: dailyDumpRows, error: dailyFetchErr } = await supabase
+        .from('daily_data')
+        .select('id, data')
+        .in('id', LEGACY_DAILY_KEYS);
+
+      if (dailyFetchErr) {
+        errors.push(`Failed reading daily_data legacy dumps: ${dailyFetchErr.message}`);
+      } else if (Array.isArray(dailyDumpRows) && dailyDumpRows.length > 0) {
+        const safeDailyToDelete: string[] = [];
+
+        for (const row of dailyDumpRows as Array<{ id: string; data: Record<string, unknown> | unknown }>) {
+          const key = String(row.id || '');
+          const payload = row.data as Record<string, unknown> | undefined;
+
+          try {
+            if (key === 'OFFICE_EXPENSES_STORE') {
+              const records = Array.isArray(payload?.records) ? (payload.records as OfficeExpenseRecord[]) : [];
+              const existingIds = await fetchExistingIds('office_expenses');
+              if (existingIds !== null) {
+                const missing = records.filter(r => r?.id && !existingIds.has(String(r.id)));
+                for (const rec of missing) {
+                  await this.saveOfficeExpense(rec);
+                }
+                if (missing.length > 0) migrated.office_expenses = (migrated.office_expenses || 0) + missing.length;
+                safeDailyToDelete.push(key);
+              }
+            } else if (key === 'FIXED_OFFICE_EXPENSE_CONFIGS') {
+              const configs = (payload?.configs && typeof payload.configs === 'object')
+                ? (payload.configs as Record<string, BranchFixedExpenseConfig>)
+                : {};
+              const existingIds = await fetchExistingIds('branch_fixed_expense_configs', 'branch_id');
+              if (existingIds !== null) {
+                let count = 0;
+                for (const [bId, cfg] of Object.entries(configs)) {
+                  const normId = normalizeBranchId(cfg?.branchId || bId);
+                  if (!existingIds.has(normId) && cfg) {
+                    await this.saveFixedExpenseConfig({ ...cfg, branchId: normId });
+                    count++;
+                  }
+                }
+                if (count > 0) migrated.branch_fixed_expense_configs = (migrated.branch_fixed_expense_configs || 0) + count;
+                safeDailyToDelete.push(key);
+              }
+            } else if (key === 'SAVED_EXPENSE_SHEETS_STORE') {
+              const sheets = Array.isArray(payload?.sheets) ? (payload.sheets as SavedOfficeExpenseSheet[]) : [];
+              const existingIds = await fetchExistingIds('saved_office_expense_sheets');
+              if (existingIds !== null) {
+                const missing = sheets.filter(s => s?.id && !existingIds.has(String(s.id)));
+                for (const sheet of missing) {
+                  await this.saveSavedExpenseSheet(sheet);
+                }
+                if (missing.length > 0) migrated.saved_office_expense_sheets = (migrated.saved_office_expense_sheets || 0) + missing.length;
+                safeDailyToDelete.push(key);
+              }
+            } else if (key === 'FD_RECORDS_STORE') {
+              const records = Array.isArray(payload?.records) ? (payload.records as FDRecordItem[]) : [];
+              const existingIds = await fetchExistingIds('fd_records');
+              if (existingIds !== null) {
+                const missing = records.filter(r => r?.id && !existingIds.has(String(r.id)));
+                for (const rec of missing) {
+                  await this.saveFDRecord(rec);
+                }
+                if (missing.length > 0) migrated.fd_records = (migrated.fd_records || 0) + missing.length;
+                safeDailyToDelete.push(key);
+              }
+            } else if (key === 'HOLIDAYS_STORE' || key === 'APP_HOLIDAYS_STORE') {
+              const list = Array.isArray(payload?.holidays)
+                ? (payload.holidays as AppHoliday[])
+                : (Array.isArray(payload) ? (payload as unknown as AppHoliday[]) : []);
+              const existingIds = await fetchExistingIds('holidays');
+              if (existingIds !== null) {
+                const missing = list.filter(h => h?.id && !existingIds.has(String(h.id)));
+                if (missing.length > 0) {
+                  const { error } = await supabase
+                    .from('holidays')
+                    .upsert(missing.map(h => this._mapHolidayToRow(h)), { onConflict: 'id' });
+                  if (error) throw new Error(error.message);
+                  migrated.holidays = (migrated.holidays || 0) + missing.length;
+                }
+                safeDailyToDelete.push(key);
+              }
+            } else if (key === 'DEPRECIATION_STORE' || key === 'depreciation_registry_v1') {
+              if (payload && typeof payload === 'object') {
+                const { depreciationService } = await import('./depreciationService');
+                const count = await depreciationService.syncLegacyDumpToTables(payload);
+                if (count > 0) migrated.depreciation = (migrated.depreciation || 0) + count;
+              }
+              safeDailyToDelete.push(key);
+            } else if (key === 'POPUP_NOTICES_STORE') {
+              const noticesList = Array.isArray(payload?.notices)
+                ? (payload.notices as PopupNotice[])
+                : (Array.isArray(payload) ? (payload as unknown as PopupNotice[]) : []);
+              const existingIds = await fetchExistingIds('notices');
+              if (existingIds !== null) {
+                const missing = noticesList.filter(n => n?.id && !existingIds.has(String(n.id)));
+                for (const notice of missing) {
+                  await this.savePopupNotice(notice);
+                }
+                if (missing.length > 0) migrated.notices = (migrated.notices || 0) + missing.length;
+                safeDailyToDelete.push(key);
+              }
+            } else if (key === 'MF_ACTIVE_LOANS_STORE' || key === 'MF_CLOSED_LOANS_ARCHIVE') {
+              const loansList = Array.isArray(payload?.loans)
+                ? (payload.loans as Array<{ id?: string }>)
+                : (Array.isArray(payload) ? (payload as Array<{ id?: string }>) : []);
+              const existingIds = await fetchExistingIds('mf_loans');
+              if (existingIds !== null) {
+                const missing = loansList.filter(l => l?.id && !existingIds.has(String(l.id)));
+                if (missing.length > 0) {
+                  const { microFinanceService } = await import('./microFinanceService');
+                  const count = await microFinanceService.migrateLegacyLoans(missing as never[]);
+                  if (count > 0) migrated.mf_loans = (migrated.mf_loans || 0) + count;
+                }
+                safeDailyToDelete.push(key);
+              }
+            }
+          } catch (migErr: unknown) {
+            const msg = migErr instanceof Error ? migErr.message : String(migErr);
+            errors.push(`Migration failed for daily_data.${key}: ${msg}`);
+          }
+        }
+
+        if (safeDailyToDelete.length > 0) {
+          const { error: delErr } = await supabase.from('daily_data').delete().in('id', safeDailyToDelete);
+          if (delErr) {
+            errors.push(`Failed deleting daily_data dump rows: ${delErr.message}`);
+          } else {
+            deletedDailyDataKeys.push(...safeDailyToDelete);
+            // Also purge those legacy keys from local daily_data cache
+            const localDaily = getLocalDB<Record<string, unknown>>('daily_data', {});
+            let localChanged = false;
+            safeDailyToDelete.forEach(k => {
+              if (k in localDaily) {
+                delete localDaily[k];
+                localChanged = true;
+              }
+            });
+            if (localChanged) saveLocalDB('daily_data', localDaily);
+          }
+        }
+      }
+    } catch (e: unknown) {
+      errors.push(`daily_data cleanup error: ${e instanceof Error ? e.message : String(e)}`);
+    }
+
+    // 2. Inspect, migrate missing items, and delete legacy JSON dumps from settings
+    try {
+      const [namedRes, chatMsgRes, empKycRes] = await Promise.all([
+        supabase.from('settings').select('id, data').in('id', LEGACY_SETTINGS_KEYS),
+        supabase.from('settings').select('id, data').like('id', 'saccos_chat_msg_%'),
+        supabase.from('settings').select('id, data').like('id', 'employee_kyc_%')
+      ]);
+
+      const settingsDumpRows: Array<{ id: string; data: unknown }> = [];
+      if (namedRes.error) {
+        errors.push(`Failed reading settings legacy dumps: ${namedRes.error.message}`);
+      } else if (Array.isArray(namedRes.data)) {
+        settingsDumpRows.push(...(namedRes.data as Array<{ id: string; data: unknown }>));
+      }
+
+      const individualChatRows: Array<{ id: string; data: unknown }> =
+        !chatMsgRes.error && Array.isArray(chatMsgRes.data)
+          ? (chatMsgRes.data as Array<{ id: string; data: unknown }>)
+          : [];
+
+      const individualEmpKycRows: Array<{ id: string; data: unknown }> =
+        !empKycRes.error && Array.isArray(empKycRes.data)
+          ? (empKycRes.data as Array<{ id: string; data: unknown }>)
+          : [];
+
+      const safeSettingsToDelete: string[] = [];
+
+      // Collect all legacy chat messages (store + per-message rows) and migrate missing into chat_messages
+      const legacyChatRows = [
+        ...settingsDumpRows.filter(r => r.id === 'saccos_chat_messages_store'),
+        ...individualChatRows
+      ];
+      if (legacyChatRows.length > 0) {
+        const existingChatIds = await fetchExistingIds('chat_messages');
+        if (existingChatIds !== null) {
+          const toInsertMap = new Map<string, ChatMessage>();
+          for (const row of legacyChatRows) {
+            if (row.id === 'saccos_chat_messages_store') {
+              const storeObj = row.data as { messages?: ChatMessage[] } | null;
+              if (Array.isArray(storeObj?.messages)) {
+                storeObj.messages.forEach(m => {
+                  if (m?.id && !existingChatIds.has(String(m.id))) {
+                    toInsertMap.set(String(m.id), m);
+                  }
+                });
+              }
+            } else {
+              const singleMsg = row.data as ChatMessage | null;
+              if (singleMsg?.id && !existingChatIds.has(String(singleMsg.id))) {
+                toInsertMap.set(String(singleMsg.id), singleMsg);
+              }
+            }
+          }
+
+          let chatMigOk = true;
+          if (toInsertMap.size > 0) {
+            const chatPayloads = Array.from(toInsertMap.values()).map(msg => ({
+              id: msg.id,
+              channel_id: msg.channelId || null,
+              recipient_id: msg.recipientId || null,
+              recipient_name: msg.recipientName || null,
+              sender_id: msg.senderId || 'unknown',
+              sender_name: msg.senderName || 'Staff',
+              sender_username: msg.senderUsername || null,
+              sender_designation: msg.senderDesignation || null,
+              sender_branch_id: msg.senderBranchId || null,
+              sender_branch_name: msg.senderBranchName || null,
+              sender_photo: msg.senderPhoto || null,
+              content: msg.content || '',
+              attachments: msg.attachments || [],
+              reactions: msg.reactions || [],
+              reply_to: msg.replyTo || null,
+              is_important: Boolean(msg.isImportant),
+              read_by: msg.readBy || [],
+              created_at: Number(msg.createdAt) || Date.now(),
+              updated_at: msg.updatedAt ? Number(msg.updatedAt) : null
+            }));
+            const { error: chatUpsertErr } = await supabase
+              .from('chat_messages')
+              .upsert(chatPayloads, { onConflict: 'id' });
+            if (chatUpsertErr) {
+              chatMigOk = false;
+              errors.push(`Failed migrating chat_messages: ${chatUpsertErr.message}`);
+            } else {
+              migrated.chat_messages = (migrated.chat_messages || 0) + chatPayloads.length;
+            }
+          }
+          if (chatMigOk) {
+            legacyChatRows.forEach(r => safeSettingsToDelete.push(r.id));
+          }
+        }
+      }
+
+      // Collect all legacy employee KYC rows (employee_kyc_store + employee_kyc_<id>) and migrate missing/richer KYC into employees
+      const kycRowMap = new Map<string, { id: string; data: unknown }>();
+      settingsDumpRows
+        .filter(r => r.id === 'employee_kyc_store')
+        .forEach(r => kycRowMap.set(r.id, r));
+      individualEmpKycRows.forEach(r => kycRowMap.set(r.id, r));
+      const legacyEmpKycRows = Array.from(kycRowMap.values());
+
+      if (legacyEmpKycRows.length > 0) {
+        try {
+          let empRows: Array<{ id: string; kyc_details?: Record<string, unknown> | null }> | null = null;
+          const { data: fullEmpData, error: fullEmpErr } = await supabase
+            .from('employees')
+            .select('id, kyc_details');
+          if (!fullEmpErr && Array.isArray(fullEmpData)) {
+            empRows = fullEmpData as Array<{ id: string; kyc_details?: Record<string, unknown> | null }>;
+          } else {
+            const { data: idOnlyData, error: idOnlyErr } = await supabase.from('employees').select('id');
+            if (!idOnlyErr && Array.isArray(idOnlyData)) {
+              empRows = idOnlyData as Array<{ id: string; kyc_details?: Record<string, unknown> | null }>;
+            } else {
+              errors.push(`Could not inspect employees: ${idOnlyErr?.message || fullEmpErr?.message || 'unknown error'}`);
+            }
+          }
+
+          if (empRows !== null) {
+            const existingEmpById = new Map<string, { id: string; kyc_details?: Record<string, unknown> | null }>();
+            empRows.forEach(r => {
+              if (r?.id) existingEmpById.set(String(r.id), r);
+            });
+
+            // Merge legacy KYC payloads (individual employee_kyc_<id> overrides older employee_kyc_store)
+            const kycEmployeesById = new Map<string, Employee>();
+            const storeRow = kycRowMap.get('employee_kyc_store');
+            if (storeRow && storeRow.data && typeof storeRow.data === 'object') {
+              const storeVal = storeRow.data as Record<string, unknown>;
+              const entries = Array.isArray(storeVal)
+                ? (storeVal as Employee[])
+                : Object.values(storeVal).filter((v): v is Employee => Boolean(v && typeof v === 'object'));
+              entries.forEach(emp => {
+                if (emp?.id) kycEmployeesById.set(String(emp.id), emp);
+              });
+            }
+            for (const row of legacyEmpKycRows) {
+              if (row.id === 'employee_kyc_store') continue;
+              const empObj = row.data as Employee | null;
+              if (empObj && typeof empObj === 'object') {
+                const inferredId = String(empObj.id || row.id.replace(/^employee_kyc_/, '')).trim();
+                if (inferredId) {
+                  kycEmployeesById.set(inferredId, { ...empObj, id: inferredId });
+                }
+              }
+            }
+
+            let kycMigCount = 0;
+            for (const [empId, kycEmp] of kycEmployeesById.entries()) {
+              const existingRow = existingEmpById.get(empId);
+              const existingKyc = existingRow?.kyc_details;
+              const hasPopulatedKyc = Boolean(
+                existingKyc && typeof existingKyc === 'object' && Object.keys(existingKyc).length > 0
+              );
+              if (!existingRow || !hasPopulatedKyc) {
+                await this.saveEmployee(kycEmp);
+                kycMigCount++;
+              }
+            }
+            if (kycMigCount > 0) {
+              migrated.employees = (migrated.employees || 0) + kycMigCount;
+            }
+            legacyEmpKycRows.forEach(r => safeSettingsToDelete.push(r.id));
+          }
+        } catch (kycErr: unknown) {
+          const msg = kycErr instanceof Error ? kycErr.message : String(kycErr);
+          errors.push(`Migration failed for settings.employee_kyc_*: ${msg}`);
+        }
+      }
+
+      // Migrate other settings dumps
+      for (const row of settingsDumpRows) {
+        const key = String(row.id || '');
+        if (key === 'saccos_chat_messages_store' || key === 'employee_kyc_store') continue;
+
+        try {
+          if (key === 'saccos_board_categories') {
+            const list = Array.isArray(row.data) ? (row.data as BoardCategory[]) : [];
+            const existingIds = await fetchExistingIds('board_categories');
+            if (existingIds !== null) {
+              const missing = list.filter(c => c?.id && !existingIds.has(String(c.id)));
+              if (missing.length > 0) {
+                const { error } = await supabase
+                  .from('board_categories')
+                  .upsert(missing.map(c => this._mapBoardCategoryToRow(c)), { onConflict: 'id' });
+                if (error) throw new Error(error.message);
+                migrated.board_categories = (migrated.board_categories || 0) + missing.length;
+              }
+              safeSettingsToDelete.push(key);
+            }
+          } else if (key === 'saccos_board_designations') {
+            const list = Array.isArray(row.data) ? (row.data as BoardDesignation[]) : [];
+            const existingIds = await fetchExistingIds('board_designations');
+            if (existingIds !== null) {
+              const missing = list.filter(d => d?.id && !existingIds.has(String(d.id)));
+              if (missing.length > 0) {
+                const { error } = await supabase
+                  .from('board_designations')
+                  .upsert(missing.map(d => this._mapBoardDesignationToRow(d)), { onConflict: 'id' });
+                if (error) throw new Error(error.message);
+                migrated.board_designations = (migrated.board_designations || 0) + missing.length;
+              }
+              safeSettingsToDelete.push(key);
+            }
+          } else if (key === 'saccos_board_members') {
+            const list = Array.isArray(row.data) ? (row.data as BoardMember[]) : [];
+            const existingIds = await fetchExistingIds('board_members');
+            if (existingIds !== null) {
+              const missing = list.filter(m => m?.id && !existingIds.has(String(m.id)));
+              if (missing.length > 0) {
+                const { error } = await supabase
+                  .from('board_members')
+                  .upsert(missing.map(m => this._mapBoardMemberToRow(m)), { onConflict: 'id' });
+                if (error) throw new Error(error.message);
+                migrated.board_members = (migrated.board_members || 0) + missing.length;
+              }
+              safeSettingsToDelete.push(key);
+            }
+          } else if (key === 'saccos_board_allowance_sheets') {
+            const list = Array.isArray(row.data) ? (row.data as BoardAllowanceSheet[]) : [];
+            const existingIds = await fetchExistingIds('board_allowance_sheets');
+            if (existingIds !== null) {
+              const missing = list.filter(s => s?.id && !existingIds.has(String(s.id)));
+              if (missing.length > 0) {
+                const { error } = await supabase
+                  .from('board_allowance_sheets')
+                  .upsert(missing.map(s => this._mapBoardAllowanceSheetToRow(s)), { onConflict: 'id' });
+                if (error) throw new Error(error.message);
+                migrated.board_allowance_sheets = (migrated.board_allowance_sheets || 0) + missing.length;
+              }
+              safeSettingsToDelete.push(key);
+            }
+          } else if (key === 'saccos_app_holidays') {
+            const list = Array.isArray(row.data) ? (row.data as AppHoliday[]) : [];
+            const existingIds = await fetchExistingIds('holidays');
+            if (existingIds !== null) {
+              const missing = list.filter(h => h?.id && !existingIds.has(String(h.id)));
+              if (missing.length > 0) {
+                const { error } = await supabase
+                  .from('holidays')
+                  .upsert(missing.map(h => this._mapHolidayToRow(h)), { onConflict: 'id' });
+                if (error) throw new Error(error.message);
+                migrated.holidays = (migrated.holidays || 0) + missing.length;
+              }
+              safeSettingsToDelete.push(key);
+            }
+          } else if (key === 'saccos_branch_operational_statuses') {
+            const todayBs = new NepaliDate().format('YYYY-MM-DD');
+            const obj = (row.data && typeof row.data === 'object') ? (row.data as Record<string, { status?: BranchOperationalStatus; dateBs?: string; notes?: string; updatedAt?: number; headOfficeOpenedAfterAllEndAt?: number }>) : {};
+            const existingIds = await fetchExistingIds('branch_operational_status', 'branch_id');
+            if (existingIds !== null) {
+              const statusRowsToUpsert: Array<Record<string, unknown>> = [];
+              Object.entries(obj).forEach(([bId, rec]) => {
+                if (!rec || rec.dateBs !== todayBs || existingIds.has(bId)) return;
+                if (bId === '__cycleMeta' && rec.headOfficeOpenedAfterAllEndAt) {
+                  statusRowsToUpsert.push({
+                    branch_id: '__cycleMeta',
+                    status: 'OPEN',
+                    date_bs: todayBs,
+                    notes: JSON.stringify({ headOfficeOpenedAfterAllEndAt: rec.headOfficeOpenedAfterAllEndAt }),
+                    updated_at: new Date().toISOString()
+                  });
+                } else if (rec.status) {
+                  statusRowsToUpsert.push({
+                    branch_id: bId,
+                    status: rec.status,
+                    date_bs: todayBs,
+                    notes: rec.notes || '',
+                    updated_at: rec.updatedAt ? new Date(rec.updatedAt).toISOString() : new Date().toISOString()
+                  });
+                }
+              });
+              if (statusRowsToUpsert.length > 0) {
+                const { error } = await supabase
+                  .from('branch_operational_status')
+                  .upsert(statusRowsToUpsert, { onConflict: 'branch_id' });
+                if (error) throw new Error(error.message);
+                migrated.branch_operational_status = (migrated.branch_operational_status || 0) + statusRowsToUpsert.length;
+              }
+              safeSettingsToDelete.push(key);
+            }
+          } else if (key === 'saccos_branches_meta') {
+            const { data: branchRows, error: brErr } = await supabase
+              .from('branches')
+              .select('id, name, name_np, code, code_np, location, location_np, branch_type, branch_type_np, email, status, created_at');
+            if (brErr) {
+              errors.push(`Could not inspect branches: ${brErr.message}`);
+            } else if (Array.isArray(branchRows)) {
+              const existingById = new Map<string, Record<string, unknown>>();
+              (branchRows as Array<Record<string, unknown>>).forEach(r => {
+                if (r?.id) existingById.set(String(r.id), r);
+              });
+
+              const metaEntries: Array<[string, Partial<Branch>]> = [];
+              if (Array.isArray(row.data)) {
+                (row.data as Branch[]).forEach(b => {
+                  if (b?.id) metaEntries.push([String(b.id), b]);
+                });
+              } else if (row.data && typeof row.data === 'object') {
+                Object.entries(row.data as Record<string, Partial<Branch>>).forEach(([bId, meta]) => {
+                  if (meta && typeof meta === 'object') metaEntries.push([bId, meta]);
+                });
+              }
+
+              let brMigCount = 0;
+              for (const [bId, meta] of metaEntries) {
+                const existing = existingById.get(bId);
+                if (!existing) {
+                  if (meta.name && meta.code) {
+                    await this.saveBranch({
+                      id: bId,
+                      name: meta.name,
+                      nameNp: meta.nameNp || '',
+                      code: meta.code,
+                      codeNp: meta.codeNp || '',
+                      location: meta.location || '',
+                      locationNp: meta.locationNp || '',
+                      branchType: meta.branchType || 'Branch Office',
+                      branchTypeNp: meta.branchTypeNp || 'शाखा कार्यालय',
+                      email: meta.email || '',
+                      status: meta.status || 'Active',
+                      createdAt: meta.createdAt || Date.now()
+                    });
+                    brMigCount++;
+                  }
+                } else {
+                  const needsUpdate = Boolean(
+                    (meta.nameNp && !existing.name_np) ||
+                    (meta.codeNp && !existing.code_np) ||
+                    (meta.locationNp && !existing.location_np) ||
+                    (meta.branchTypeNp && !existing.branch_type_np) ||
+                    (meta.email && !existing.email)
+                  );
+                  if (needsUpdate) {
+                    await this.saveBranch({
+                      id: bId,
+                      name: String(existing.name || meta.name || ''),
+                      nameNp: String(existing.name_np || meta.nameNp || ''),
+                      code: String(existing.code || meta.code || ''),
+                      codeNp: String(existing.code_np || meta.codeNp || ''),
+                      location: String(existing.location || meta.location || ''),
+                      locationNp: String(existing.location_np || meta.locationNp || ''),
+                      branchType: (String(existing.branch_type || meta.branchType || 'Branch Office') as Branch['branchType']),
+                      branchTypeNp: String(existing.branch_type_np || meta.branchTypeNp || 'शाखा कार्यालय'),
+                      email: String(existing.email || meta.email || ''),
+                      status: (String(existing.status || meta.status || 'Active') as Branch['status']),
+                      createdAt: Number(existing.created_at) || meta.createdAt || Date.now()
+                    });
+                    brMigCount++;
+                  }
+                }
+              }
+              if (brMigCount > 0) migrated.branches = (migrated.branches || 0) + brMigCount;
+              safeSettingsToDelete.push(key);
+            }
+          } else if (key === 'saccos_saving_products') {
+            const list = Array.isArray(row.data) ? (row.data as Array<{ id?: string }>) : [];
+            const existingIds = await fetchExistingIds('saving_products');
+            if (existingIds !== null) {
+              const missing = list.filter(p => p?.id && !existingIds.has(String(p.id)));
+              if (missing.length > 0) {
+                const { productService } = await import('./productService');
+                const count = await productService.migrateLegacySavingProducts(missing as never[]);
+                if (count > 0) migrated.saving_products = (migrated.saving_products || 0) + count;
+              }
+              safeSettingsToDelete.push(key);
+            }
+          } else if (key === 'saccos_loan_products') {
+            const list = Array.isArray(row.data) ? (row.data as Array<{ id?: string }>) : [];
+            const existingIds = await fetchExistingIds('loan_products');
+            if (existingIds !== null) {
+              const missing = list.filter(p => p?.id && !existingIds.has(String(p.id)));
+              if (missing.length > 0) {
+                const { productService } = await import('./productService');
+                const count = await productService.migrateLegacyLoanProducts(missing as never[]);
+                if (count > 0) migrated.loan_products = (migrated.loan_products || 0) + count;
+              }
+              safeSettingsToDelete.push(key);
+            }
+          }
+        } catch (migErr: unknown) {
+          const msg = migErr instanceof Error ? migErr.message : String(migErr);
+          errors.push(`Migration failed for settings.${key}: ${msg}`);
+        }
+      }
+
+      if (safeSettingsToDelete.length > 0) {
+        // Deduplicate & delete in batches of 50 to avoid overly long URLs if many chat_msg/kyc rows existed
+        const uniqueSettingsToDelete = Array.from(new Set(safeSettingsToDelete));
+        for (let i = 0; i < uniqueSettingsToDelete.length; i += 50) {
+          const chunk = uniqueSettingsToDelete.slice(i, i + 50);
+          const { error: delErr } = await supabase.from('settings').delete().in('id', chunk);
+          if (delErr) {
+            errors.push(`Failed deleting settings dump rows: ${delErr.message}`);
+          } else {
+            deletedSettingsKeys.push(...chunk);
+          }
+        }
+      }
+    } catch (e: unknown) {
+      errors.push(`settings cleanup error: ${e instanceof Error ? e.message : String(e)}`);
+    }
+
+    // 3. Re-sync existing granular daily tables from valid daily_data rows to repair Vault tx_type/party_name,
+    //    separate Front Teller vs Back Office vs Income/Exp, and populate teller_other_adjustments cleanly
+    try {
+      const { data: validDailyRows, error: validDailyErr } = await supabase
+        .from('daily_data')
+        .select('id, date, branch_id, data');
+      if (validDailyErr) {
+        errors.push(`Could not inspect daily_data for granular re-sync: ${validDailyErr.message}`);
+      } else if (Array.isArray(validDailyRows) && validDailyRows.length > 0) {
+        const legacySet = new Set(LEGACY_DAILY_KEYS);
+        let resyncedDays = 0;
+        for (const row of validDailyRows as Array<{ id?: string; date?: string; branch_id?: string; data?: DailyData }>) {
+          const rowId = String(row.id || '');
+          const rowDate = String(row.date || '');
+          if (!rowId || legacySet.has(rowId) || rowDate === '2099-12-31') continue;
+          const inferredDate = rowDate || rowId.split('_')[0] || '';
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(inferredDate)) continue;
+          if (!row.data || typeof row.data !== 'object') continue;
+          const bId = String(row.branch_id || row.data.branchId || (rowId.includes('_') ? rowId.split('_').slice(1).join('_') : 'main') || 'main');
+          const bsDate = toBsDateString(inferredDate);
+          await this.syncFrontTellerTransactions(bsDate, bId, { ...row.data, date: bsDate, branchId: bId });
+          resyncedDays++;
+        }
+        if (resyncedDays > 0) {
+          migrated.granular_daily_resync = resyncedDays;
+        }
+      }
+    } catch (e: unknown) {
+      errors.push(`Granular daily table re-sync error: ${e instanceof Error ? e.message : String(e)}`);
+    }
+
+    // Invalidate caches so fresh dedicated-table data is read
+    invalidateMemoryCache();
+    this.invalidateChatSyncCache();
+
+    return { migrated, deletedDailyDataKeys, deletedSettingsKeys, errors };
   }
 };
+
 

@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import NepaliDate from 'nepali-date-converter';
 import { storageService } from '../services/storageService';
-import { Search, ShieldAlert, Terminal, RefreshCw, Building2 } from 'lucide-react';
-import { User, AuditLog, Branch, DailyData, OfficeExpenseRecord, Notice } from '../types';
-import { useAuth } from '../AuthContext';
+import { Search, ShieldAlert, Terminal, RefreshCw, Building2, Trash2, Clock, CheckCircle2, X } from 'lucide-react';
+import { User, AuditLog, Branch, DailyData, OfficeExpenseRecord, Notice, SystemSettings } from '../types';
+import { useAuth, DEFAULT_SETTINGS } from '../AuthContext';
 import { getTodayBsDateStr, toNormalizedBsDateStr } from '../utils/backDateControl';
+import { ConfirmationModal } from './ConfirmationModal';
 
 interface EnrichedLog extends AuditLog {
   actorLabel?: string;
@@ -34,7 +35,7 @@ const parseBsOrAdTimestamp = (dateStr?: string, fallbackTs?: number): number => 
 };
 
 const AuditLogPage: React.FC = () => {
-  const { user: currentUser, role } = useAuth();
+  const { user: currentUser, role, settings, refreshSettings } = useAuth();
   const [logs, setLogs] = useState<EnrichedLog[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [branches, setBranches] = useState<Branch[]>([]);
@@ -44,6 +45,25 @@ const AuditLogPage: React.FC = () => {
   const [periodFilter, setPeriodFilter] = useState<'today' | 'all'>('today');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [retentionDays, setRetentionDays] = useState<number>(() =>
+    typeof settings?.auditLogRetentionDays === 'number' ? settings.auditLogRetentionDays : 7
+  );
+  const [preserveCritical, setPreserveCritical] = useState<boolean>(() =>
+    typeof settings?.preserveCriticalAuditLogs === 'boolean' ? settings.preserveCriticalAuditLogs : true
+  );
+  const [savingPolicy, setSavingPolicy] = useState(false);
+  const [cleaningNow, setCleaningNow] = useState(false);
+  const [confirmCleanOpen, setConfirmCleanOpen] = useState(false);
+  const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  useEffect(() => {
+    if (typeof settings?.auditLogRetentionDays === 'number') {
+      setRetentionDays(settings.auditLogRetentionDays);
+    }
+    if (typeof settings?.preserveCriticalAuditLogs === 'boolean') {
+      setPreserveCritical(settings.preserveCriticalAuditLogs);
+    }
+  }, [settings?.auditLogRetentionDays, settings?.preserveCriticalAuditLogs]);
 
   const isAdmin = Boolean(
     currentUser?.roleId === '1' ||
@@ -204,8 +224,15 @@ const AuditLogPage: React.FC = () => {
         });
       });
 
+      const retentionCutoffMs =
+        retentionDays > 0 ? Date.now() - retentionDays * 24 * 60 * 60 * 1000 : 0;
+      const filteredReconstructed =
+        retentionCutoffMs > 0
+          ? reconstructed.filter((item) => (Number(item.timestamp) || 0) >= retentionCutoffMs)
+          : reconstructed;
+
       const mergedMap = new Map<string, EnrichedLog>();
-      [...explicitLogs, ...reconstructed].forEach(item => {
+      [...explicitLogs, ...filteredReconstructed].forEach(item => {
         if (item && item.id && !mergedMap.has(item.id)) {
           mergedMap.set(item.id, item);
         }
@@ -224,7 +251,7 @@ const AuditLogPage: React.FC = () => {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [retentionDays]);
 
   useEffect(() => {
     void loadAllActivity();
@@ -241,6 +268,72 @@ const AuditLogPage: React.FC = () => {
       window.removeEventListener('storage', handleRefresh);
     };
   }, [loadAllActivity]);
+
+  const showBanner = useCallback((type: 'success' | 'error', message: string) => {
+    setStatusBanner({ type, message });
+    window.setTimeout(() => {
+      setStatusBanner((prev) => (prev?.message === message ? null : prev));
+    }, 5000);
+  }, []);
+
+  const handleSaveRetentionPolicy = async (nextDays: number, nextPreserve: boolean) => {
+    setRetentionDays(nextDays);
+    setPreserveCritical(nextPreserve);
+    setSavingPolicy(true);
+    try {
+      const latestSettings = await storageService.getSettings().catch(() => settings || DEFAULT_SETTINGS);
+      const updatedSettings: SystemSettings = {
+        ...DEFAULT_SETTINGS,
+        ...(latestSettings || {}),
+        auditLogRetentionDays: nextDays,
+        preserveCriticalAuditLogs: nextPreserve
+      };
+      await storageService.saveSettings(updatedSettings);
+      try {
+        localStorage.setItem('ZEN_AUTH_SETTINGS', JSON.stringify(updatedSettings));
+        localStorage.setItem('saccos_db_settings', JSON.stringify(updatedSettings));
+      } catch {
+        // Ignore storage error
+      }
+      await refreshSettings();
+      showBanner(
+        'success',
+        nextDays > 0
+          ? `Auto-cleanup saved: logs older than ${nextDays} days will be deleted automatically.`
+          : 'Auto-cleanup disabled: audit logs will be retained indefinitely.'
+      );
+    } catch (error) {
+      console.error('Failed to update audit log retention policy:', error);
+      showBanner('error', 'Failed to save audit log cleanup policy.');
+    } finally {
+      setSavingPolicy(false);
+    }
+  };
+
+  const executeManualCleanup = async () => {
+    setConfirmCleanOpen(false);
+    const daysToClean = retentionDays > 0 ? retentionDays : 7;
+    setCleaningNow(true);
+    try {
+      const result = await storageService.pruneOldAuditLogs(daysToClean, preserveCritical);
+      await loadAllActivity(true);
+      if (result.error) {
+        showBanner('error', `Supabase cleanup blocked: ${result.error}`);
+      } else {
+        showBanner(
+          'success',
+          result.remoteDeleted > 0
+            ? `Permanently deleted ${result.remoteDeleted} audit log record${result.remoteDeleted === 1 ? '' : 's'} older than ${daysToClean} days from Supabase.`
+            : `No Supabase audit log records older than ${daysToClean} days found to delete.`
+        );
+      }
+    } catch (error) {
+      console.error('Manual audit log cleanup failed:', error);
+      showBanner('error', 'Failed to clean old audit logs. Please try again.');
+    } finally {
+      setCleaningNow(false);
+    }
+  };
 
   const parseTimestamp = (ts: number | string | undefined): Date => {
     if (!ts) return new Date();
@@ -442,6 +535,90 @@ const AuditLogPage: React.FC = () => {
         </div>
       </div>
 
+      {/* Inline Feedback Banner */}
+      {statusBanner && (
+        <div
+          className={`flex items-center justify-between px-3.5 py-2.5 rounded-xl border text-[11px] font-bold ${
+            statusBanner.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {statusBanner.type === 'success' ? (
+              <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />
+            ) : (
+              <ShieldAlert size={14} className="text-rose-600 shrink-0" />
+            )}
+            <span>{statusBanner.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStatusBanner(null)}
+            className="p-0.5 hover:bg-black/5 rounded cursor-pointer"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
+
+      {/* Admin Auto-Cleanup & Retention Controls */}
+      {isAdmin && (
+        <div className="bg-slate-50/90 border border-slate-200/80 rounded-xl px-3.5 py-2.5 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 text-[10px] font-bold text-slate-700">
+            <Clock size={14} className="text-blue-600 shrink-0" />
+            <span>
+              Auto-Cleanup Policy (Supabase):{' '}
+              <strong className="text-slate-950">
+                {retentionDays > 0
+                  ? `Automatically deletes logs older than ${retentionDays} days`
+                  : 'Auto-delete disabled (Keep all)'}
+              </strong>
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={retentionDays}
+              disabled={savingPolicy || cleaningNow}
+              onChange={(e) => void handleSaveRetentionPolicy(Number(e.target.value), preserveCritical)}
+              className="h-8 bg-white border border-slate-200 rounded-lg px-2.5 text-[10px] font-black text-slate-800 outline-none focus:border-blue-500 cursor-pointer disabled:opacity-50"
+            >
+              <option value={7}>Keep 7 Days (1 Week — Default)</option>
+              <option value={15}>Keep 15 Days</option>
+              <option value={30}>Keep 30 Days (1 Month)</option>
+              <option value={90}>Keep 90 Days (3 Months)</option>
+              <option value={0}>Keep Forever (Off)</option>
+            </select>
+
+            <label className="inline-flex items-center gap-1.5 px-2.5 h-8 bg-white border border-slate-200 rounded-lg text-[10px] font-bold text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={preserveCritical}
+                disabled={savingPolicy || cleaningNow}
+                onChange={(e) => void handleSaveRetentionPolicy(retentionDays, e.target.checked)}
+                className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+              <span>Protect FY Lock &amp; Reset Logs</span>
+            </label>
+
+            <button
+              type="button"
+              onClick={() => setConfirmCleanOpen(true)}
+              disabled={cleaningNow || savingPolicy}
+              className="h-8 px-3 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[9.5px] font-black uppercase tracking-wider inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <Trash2 size={12} />
+              <span>
+                {cleaningNow
+                  ? 'Cleaning...'
+                  : `Clean >${retentionDays > 0 ? retentionDays : 7}d Now`}
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="bg-white rounded-xl border border-slate-100 overflow-hidden shadow-sm">
         <div className="bg-slate-900 p-2 flex items-center justify-between text-white font-black italic">
           <div className="flex items-center space-x-1.5">
@@ -519,6 +696,20 @@ const AuditLogPage: React.FC = () => {
           </table>
         </div>
       </div>
+
+      <ConfirmationModal
+        isOpen={confirmCleanOpen}
+        title="Clean Old Audit Logs"
+        message={`Permanently delete audit log records older than ${retentionDays > 0 ? retentionDays : 7} days from Supabase and local storage?${
+          preserveCritical
+            ? ' Critical security logs (Fiscal Year Lock/Unlock & Reset records) will remain protected.'
+            : ''
+        }`}
+        confirmLabel="Delete Old Logs"
+        variant="warning"
+        onConfirm={() => void executeManualCleanup()}
+        onCancel={() => setConfirmCleanOpen(false)}
+      />
     </div>
   );
 };

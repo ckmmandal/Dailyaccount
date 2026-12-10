@@ -132,6 +132,9 @@ export const storageService = {
   getNotices: async (branchId?: string): Promise<Notice[]> => {
     return supabaseService.getNotices(branchId);
   },
+  getNoticeSummaries: async (branchId?: string, options?: { localOnly?: boolean }): Promise<Notice[]> => {
+    return supabaseService.getNoticeSummaries(branchId, options);
+  },
   saveNotice: async (notice: Notice) => {
     assertDayNotEnded(notice.branchId);
     const res = await supabaseService.saveNotice(notice);
@@ -553,6 +556,12 @@ export const storageService = {
   saveLog: async (userId: string, action: string, details: string, branchId?: string) => {
     return supabaseService.saveLog(userId, action, details, branchId);
   },
+  pruneOldAuditLogs: async (
+    retentionDays = 7,
+    preserveCritical = true
+  ): Promise<{ deletedCount: number; remoteDeleted: number; localDeleted: number; retentionDays: number; error?: string }> => {
+    return supabaseService.pruneOldAuditLogs(retentionDays, preserveCritical);
+  },
 
   // FD Records
   getFDRecords: async (): Promise<FDRecordItem[]> => {
@@ -649,7 +658,23 @@ export const storageService = {
     assertDayNotEnded();
     await supabaseService.saveWeekendDays(days);
     recordAutoLog('WEEKEND_DAYS_SAVED', `Updated weekly off days: ${days.join(', ')}`);
+  },
+  cleanupRedundantSupabaseDumps: async () => {
+    const res = await supabaseService.cleanupRedundantSupabaseDumps();
+    const removedTotal = res.deletedDailyDataKeys.length + res.deletedSettingsKeys.length;
+    if (removedTotal > 0) {
+      const migratedSummary = Object.entries(res.migrated)
+        .filter(([, count]) => count > 0)
+        .map(([k, count]) => `${k}:${count}`)
+        .join(', ');
+      recordAutoLog(
+        'SUPABASE_DUMP_CLEANUP',
+        `Removed ${removedTotal} duplicate dump row(s) from Supabase (daily_data: ${res.deletedDailyDataKeys.length}, settings: ${res.deletedSettingsKeys.length})${migratedSummary ? `; migrated missing records (${migratedSummary})` : ''}`
+      );
+    }
+    return res;
   }
 };
+
 
 

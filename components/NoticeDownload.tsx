@@ -17,6 +17,7 @@ import NepaliDate from 'nepali-date-converter';
 import { isBackDateBlockedForEntry, getBackDateBlockedMessage } from '../utils/backDateControl';
 import { getDayEndedBlockMessage, useDayEndLock } from '../utils/dayEndLock';
 import { DayEndFieldset } from './DayEndFieldset';
+import { compressDocumentFile } from '../utils/imageCompression';
 
 type ContentTab = 'notice' | 'download' | 'popup';
 
@@ -1165,18 +1166,19 @@ const AddNoticeModal = ({ onClose, onReload }: any) => {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const handleFile = (e: any) => {
-    const f = e.target.files[0];
+  const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
     if (!f) return;
-    const reader = new FileReader();
-    reader.onload = () => {
+    try {
+      const url = await compressDocumentFile(f, 1200, 1200, 0.78);
       setFile({
         name: f.name,
         type: f.type.startsWith('image/') ? 'image' : f.type === 'application/pdf' ? 'pdf' : 'other',
-        url: reader.result
+        url
       });
-    };
-    reader.readAsDataURL(f);
+    } catch {
+      setError('Failed to process selected file.');
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -1301,18 +1303,19 @@ const AddDocumentModal = ({ onClose, onReload }: any) => {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const handleFile = (e: any) => {
-    const f = e.target.files[0];
+  const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
     if (!f) return;
-    const reader = new FileReader();
-    reader.onload = () => {
+    try {
+      const url = await compressDocumentFile(f, 1280, 1280, 0.80);
       setFile({
         name: f.name,
         type: f.type.startsWith('image/') ? 'image' : f.type === 'application/pdf' ? 'pdf' : 'other',
-        url: reader.result
+        url
       });
-    };
-    reader.readAsDataURL(f);
+    } catch {
+      setError('Failed to process selected file.');
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {

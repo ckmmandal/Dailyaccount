@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BellRing,
   BookOpen,
@@ -115,6 +115,15 @@ export const InsuranceNoticePanel: React.FC<InsuranceNoticePanelProps> = ({
 }) => {
   const [rates, setRates] = useState<LoanInsuranceRateRow[]>(() => loanInsuranceService.getRates());
   const [notices, setNotices] = useState<InsuranceNoticeItem[]>(() => loanInsuranceService.getNotices());
+
+  useEffect(() => {
+    const refreshFromCache = () => {
+      setRates(loanInsuranceService.getRates());
+      setNotices(loanInsuranceService.getNotices());
+    };
+    window.addEventListener('insuranceMetaUpdated', refreshFromCache);
+    return () => window.removeEventListener('insuranceMetaUpdated', refreshFromCache);
+  }, []);
 
   // Rate table editing state
   const [isEditingRates, setIsEditingRates] = useState(false);

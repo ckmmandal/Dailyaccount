@@ -20,6 +20,7 @@ import { DayEndFieldset } from './DayEndFieldset';
 import {
   UserMfBranchOverrideMode,
   UserInsBranchOverrideMode,
+  UserAlertsBranchOverrideMode,
   parseUserMfOverride,
   parseUserMfBranchAccess,
   applyUserMfBranchAccessToPermissions,
@@ -28,6 +29,10 @@ import {
   parseUserInsuranceBranchAccess,
   applyInsuranceBranchAccessToPermissions,
   getInsuranceBranchAccessSummary,
+  parseUserAlertsOverride,
+  parseUserAlertsBranchAccess,
+  applyAlertsBranchAccessToPermissions,
+  getAlertsBranchAccessSummary,
   resolveCanonicalBranchKey
 } from '../utils/mfBranchFilter';
 
@@ -110,6 +115,10 @@ const UserManagement: React.FC = () => {
   const [editInsBranchIds, setEditInsBranchIds] = useState<string[]>([]);
   const [newInsBranchMode, setNewInsBranchMode] = useState<UserInsBranchOverrideMode>('inherit_role');
   const [newInsBranchIds, setNewInsBranchIds] = useState<string[]>([]);
+  const [editAlertsBranchMode, setEditAlertsBranchMode] = useState<UserAlertsBranchOverrideMode>('inherit_role');
+  const [editAlertsBranchIds, setEditAlertsBranchIds] = useState<string[]>([]);
+  const [newAlertsBranchMode, setNewAlertsBranchMode] = useState<UserAlertsBranchOverrideMode>('inherit_role');
+  const [newAlertsBranchIds, setNewAlertsBranchIds] = useState<string[]>([]);
 
   // Password Reset by Super Admin State
   const [resetUser, setResetUser] = useState<User | null>(null);
@@ -264,16 +273,22 @@ Please use at least 8 characters with upper, lower, number, and special characte
 
       const nextPermissions = isEditingSuper
         ? (editingUser.permissions || [])
-        : applyInsuranceBranchAccessToPermissions(
-            applyUserMfBranchAccessToPermissions(
-              editingUser.permissions,
-              editMfBranchMode,
-              editMfBranchIds,
+        : applyAlertsBranchAccessToPermissions(
+            applyInsuranceBranchAccessToPermissions(
+              applyUserMfBranchAccessToPermissions(
+                editingUser.permissions,
+                editMfBranchMode,
+                editMfBranchIds,
+                branches,
+                true
+              ),
+              editInsBranchMode,
+              editInsBranchIds,
               branches,
               true
             ),
-            editInsBranchMode,
-            editInsBranchIds,
+            editAlertsBranchMode,
+            editAlertsBranchIds,
             branches,
             true
           );
@@ -573,10 +588,16 @@ Please use at least 8 characters with upper, lower, number, and special characte
         forcePasswordChange: false,
         permissions: isNewSuper
           ? []
-          : applyInsuranceBranchAccessToPermissions(
-              applyUserMfBranchAccessToPermissions([], newMfBranchMode, newMfBranchIds, branches, true),
-              newInsBranchMode,
-              newInsBranchIds,
+          : applyAlertsBranchAccessToPermissions(
+              applyInsuranceBranchAccessToPermissions(
+                applyUserMfBranchAccessToPermissions([], newMfBranchMode, newMfBranchIds, branches, true),
+                newInsBranchMode,
+                newInsBranchIds,
+                branches,
+                true
+              ),
+              newAlertsBranchMode,
+              newAlertsBranchIds,
               branches,
               true
             )
@@ -590,6 +611,8 @@ Please use at least 8 characters with upper, lower, number, and special characte
       setNewMfBranchIds([]);
       setNewInsBranchMode('inherit_role');
       setNewInsBranchIds([]);
+      setNewAlertsBranchMode('inherit_role');
+      setNewAlertsBranchIds([]);
       setNewUser({ 
         fullName: '', 
         username: '', 
@@ -829,7 +852,12 @@ Please use at least 8 characters with upper, lower, number, and special characte
                                        userRoleObj?.permissions,
                                        branches
                                      );
-                                     if (!mfBadge && !insBadge) return null;
+                                     const alertsBadge = getAlertsBranchAccessSummary(
+                                       u.permissions,
+                                       userRoleObj?.permissions,
+                                       branches
+                                     );
+                                     if (!mfBadge && !insBadge && !alertsBadge) return null;
                                      return (
                                        <div className="flex flex-wrap gap-1 pt-0.5">
                                          {mfBadge && (
@@ -840,6 +868,11 @@ Please use at least 8 characters with upper, lower, number, and special characte
                                          {insBadge && (
                                            <div className="flex items-center space-x-1 bg-teal-50 border border-teal-200 text-teal-800 px-1.5 py-0.5 rounded text-[8px] uppercase font-black">
                                              <span>{insBadge.label}</span>
+                                           </div>
+                                         )}
+                                         {alertsBadge && (
+                                           <div className="flex items-center space-x-1 bg-amber-50 border border-amber-200 text-amber-800 px-1.5 py-0.5 rounded text-[8px] uppercase font-black">
+                                             <span>{alertsBadge.label}</span>
                                            </div>
                                          )}
                                        </div>
@@ -892,6 +925,13 @@ Please use at least 8 characters with upper, lower, number, and special characte
                                        setEditInsBranchIds(
                                          insOverride.mode === 'selected'
                                            ? insOverride.explicitBranchKeys
+                                           : [resolveCanonicalBranchKey(u.branchId, branches)].filter(Boolean)
+                                       );
+                                       const alertsOverride = parseUserAlertsOverride(u.permissions, branches);
+                                       setEditAlertsBranchMode(alertsOverride.mode);
+                                       setEditAlertsBranchIds(
+                                         alertsOverride.mode === 'selected'
+                                           ? alertsOverride.explicitBranchKeys
                                            : [resolveCanonicalBranchKey(u.branchId, branches)].filter(Boolean)
                                        );
                                      }} 
@@ -1114,6 +1154,77 @@ Please use at least 8 characters with upper, lower, number, and special characte
                                         }
                                       }}
                                       className="w-3.5 h-3.5 rounded text-teal-600 border-slate-300"
+                                    />
+                                    <span className="truncate">{b.name}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {!(newUser.roleId === '1' || getRoleName(newUser.roleId || '').toLowerCase().includes('super')) && (
+                        <div className="col-span-2 bg-amber-50/60 border border-amber-200 rounded-xl p-3 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-black uppercase text-amber-900">
+                              Header Alerts Branch Access (Optional)
+                            </span>
+                            <span className="text-[9px] font-bold text-amber-700">
+                              Bima, Loan & Saving Maturity
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                            {([
+                              { id: 'inherit_role', label: 'Role Default' },
+                              { id: 'login_only', label: 'Own Branch Only' },
+                              { id: 'all', label: 'All Branches' },
+                              { id: 'selected', label: 'Selected' }
+                            ] as const).map(opt => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => {
+                                  setNewAlertsBranchMode(opt.id);
+                                  if (opt.id === 'selected' && newAlertsBranchIds.length === 0 && newUser.branchId) {
+                                    setNewAlertsBranchIds([resolveCanonicalBranchKey(newUser.branchId, branches)]);
+                                  }
+                                }}
+                                className={`px-2 py-1.5 rounded-lg text-[10px] font-black border transition-all cursor-pointer ${
+                                  newAlertsBranchMode === opt.id
+                                    ? 'bg-amber-600 text-white border-amber-600'
+                                    : 'bg-white text-slate-700 border-slate-200 hover:border-amber-400'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                          {newAlertsBranchMode === 'selected' && (
+                            <div className="grid grid-cols-2 gap-1.5 pt-1">
+                              {branches.map(b => {
+                                const bKey = resolveCanonicalBranchKey(b.id, branches);
+                                const isChecked = newAlertsBranchIds.includes(bKey);
+                                return (
+                                  <label
+                                    key={b.id}
+                                    className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-[10px] font-bold cursor-pointer ${
+                                      isChecked
+                                        ? 'bg-white border-amber-500 text-amber-900'
+                                        : 'bg-white/70 border-slate-200 text-slate-600'
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={isChecked}
+                                      onChange={e => {
+                                        if (e.target.checked) {
+                                          setNewAlertsBranchIds(prev => Array.from(new Set([...prev, bKey])));
+                                        } else {
+                                          setNewAlertsBranchIds(prev => prev.filter(k => k !== bKey));
+                                        }
+                                      }}
+                                      className="w-3.5 h-3.5 rounded text-amber-600 border-slate-300"
                                     />
                                     <span className="truncate">{b.name}</span>
                                   </label>
@@ -1457,6 +1568,98 @@ Please use at least 8 characters with upper, lower, number, and special characte
                             {editInsBranchMode === 'login_only' && 'Override: User strictly sees Insurance data of their logged-in branch only.'}
                             {editInsBranchMode === 'all' && 'Override: User can view & filter Insurance data of all branches.'}
                             {editInsBranchMode === 'selected' && 'Override: User can view & filter Insurance data of the checked branches (plus own login branch).'}
+                          </p>
+                        </div>
+                      )}
+
+                      {!(editingUser.username === 'admin' || editingUser.roleId === '1' || getRoleName(editingUser.roleId).toLowerCase().includes('super')) && (
+                        <div className="col-span-2 bg-amber-50/70 border border-amber-200 rounded-xl p-3 space-y-2 mt-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-black uppercase text-amber-900 flex items-center gap-1.5">
+                              <Building2 size={12} className="text-amber-700" />
+                              <span>Header Alerts Branch Access</span>
+                            </span>
+                            <span className="text-[9px] font-bold text-amber-700">
+                              Bima, Loan & Saving Maturity
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                            {([
+                              { id: 'inherit_role', label: 'Role Default' },
+                              { id: 'login_only', label: 'Own Branch Only' },
+                              { id: 'all', label: 'All Branches' },
+                              { id: 'selected', label: 'Selected' }
+                            ] as const).map(opt => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => {
+                                  setEditAlertsBranchMode(opt.id);
+                                  if (opt.id === 'selected' && editAlertsBranchIds.length === 0 && editingUser.branchId) {
+                                    setEditAlertsBranchIds([resolveCanonicalBranchKey(editingUser.branchId, branches)]);
+                                  }
+                                }}
+                                className={`px-2 py-1.5 rounded-lg text-[10px] font-black border transition-all cursor-pointer ${
+                                  editAlertsBranchMode === opt.id
+                                    ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                                    : 'bg-white text-slate-700 border-slate-200 hover:border-amber-400'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                          {editAlertsBranchMode === 'selected' && (
+                            <div className="grid grid-cols-2 gap-1.5 pt-1">
+                              {branches.map(b => {
+                                const bKey = resolveCanonicalBranchKey(b.id, branches);
+                                const isChecked = editAlertsBranchIds.includes(bKey);
+                                const isOwnBranch = bKey === resolveCanonicalBranchKey(editingUser.branchId, branches);
+                                return (
+                                  <label
+                                    key={b.id}
+                                    className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-[10px] font-bold cursor-pointer ${
+                                      isChecked
+                                        ? 'bg-white border-amber-500 text-amber-900'
+                                        : 'bg-white/70 border-slate-200 text-slate-600'
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={isChecked}
+                                      onChange={e => {
+                                        if (e.target.checked) {
+                                          setEditAlertsBranchIds(prev => Array.from(new Set([...prev, bKey])));
+                                        } else {
+                                          setEditAlertsBranchIds(prev => prev.filter(k => k !== bKey));
+                                        }
+                                      }}
+                                      className="w-3.5 h-3.5 rounded text-amber-600 border-slate-300"
+                                    />
+                                    <span className="truncate">{b.name}</span>
+                                    {isOwnBranch && (
+                                      <span className="ml-auto text-[8px] font-black uppercase text-amber-600">Own</span>
+                                    )}
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          )}
+                          <p className="text-[9px] font-semibold text-slate-600 leading-tight">
+                            {editAlertsBranchMode === 'inherit_role' && (() => {
+                              const selectedRole = roles.find(r => r.id === editingUser.roleId);
+                              const roleScope = parseUserAlertsBranchAccess([], selectedRole?.permissions, editingUser.branchId, branches);
+                              const scopeText =
+                                roleScope.mode === 'all'
+                                  ? 'All Branches'
+                                  : roleScope.mode === 'selected'
+                                    ? `${roleScope.allowedBranchKeys.length} Selected Branches`
+                                    : 'Own Default Branch Only';
+                              return `Follows Role (${selectedRole?.name || 'Unknown'}): ${scopeText}.`;
+                            })()}
+                            {editAlertsBranchMode === 'login_only' && 'Override: User strictly receives Bima, Loan & Saving Maturity alerts of their default/logged-in branch only.'}
+                            {editAlertsBranchMode === 'all' && 'Override: User receives Bima, Loan & Saving Maturity alerts of all branches.'}
+                            {editAlertsBranchMode === 'selected' && 'Override: User receives Bima, Loan & Saving Maturity alerts of the checked branches (plus own branch).'}
                           </p>
                         </div>
                       )}

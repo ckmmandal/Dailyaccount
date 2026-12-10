@@ -24,6 +24,7 @@ import {
   deduplicateEmployees
 } from '../services/nameMatcher';
 import { normalizeBranchId, isBranchMatch, SUMIT_KUMAR_THAKUR_RECORD, OFFICIAL_MASTER_STAFF, normalizeEmployeePayrollFields, getLocalSnapshot, isValidMediaUrl } from '../services/supabaseService';
+import { supabase } from '../services/supabase';
 import { getAuthHeaders } from '../services/authToken';
 import { EmployeeDocumentsHub } from './EmployeeDocumentsHub';
 
@@ -7573,6 +7574,80 @@ const PayrollSettings = ({ employees, settings, branchId }: { employees: Employe
     return {};
   };
 
+  const syncHrTemplatesToSupabase = (
+    templatesMap: Record<string, string>,
+    categoriesList: string[],
+    signatory: { name: string; designation: string }
+  ) => {
+    void supabase
+      .from('settings')
+      .upsert(
+        {
+          id: 'hr_letter_templates_config',
+          data: { templates: templatesMap, categories: categoriesList, signatory }
+        },
+        { onConflict: 'id' }
+      )
+      .then(({ error }) => {
+        if (error) console.warn('Supabase hr_letter_templates_config sync warning:', error.message);
+      });
+  };
+
+  const selectedDocTypeRef = useRef(selectedDocType);
+  useEffect(() => {
+    selectedDocTypeRef.current = selectedDocType;
+  }, [selectedDocType]);
+
+  // Hydrate saved HR document templates, categories & signatory from Supabase on mount
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data, error } = await supabase
+          .from('settings')
+          .select('data')
+          .eq('id', 'hr_letter_templates_config')
+          .maybeSingle();
+        if (cancelled || error || !data?.data || typeof data.data !== 'object') return;
+        const remote = data.data as {
+          templates?: Record<string, string>;
+          categories?: string[];
+          signatory?: { name?: string; designation?: string };
+        };
+        if (remote.templates && typeof remote.templates === 'object') {
+          localStorage.setItem(STORAGE_KEY_TEMPLATES, JSON.stringify(remote.templates));
+          const activeDoc = selectedDocTypeRef.current;
+          if (remote.templates[activeDoc] && remote.templates[activeDoc].trim()) {
+            setCustomContent(remote.templates[activeDoc]);
+            setIsSaved(true);
+          }
+        }
+        if (Array.isArray(remote.categories) && remote.categories.length > 0) {
+          localStorage.setItem(STORAGE_KEY_CATEGORIES, JSON.stringify(remote.categories));
+          setCategories(remote.categories);
+        }
+        if (remote.signatory && typeof remote.signatory === 'object') {
+          const remoteName = remote.signatory.name;
+          const remoteDesig = remote.signatory.designation;
+          if (remoteName !== undefined) setSignatoryName(remoteName);
+          if (remoteDesig !== undefined) setSignatoryDesignation(remoteDesig);
+          localStorage.setItem(
+            STORAGE_KEY_SIGNATORY,
+            JSON.stringify({
+              name: remoteName ?? 'चन्द्र शेखर मण्डल',
+              designation: remoteDesig ?? 'प्रबन्धक / मानव संशाधन प्रबन्धक'
+            })
+          );
+        }
+      } catch (err) {
+        console.warn('Could not hydrate HR letter templates from Supabase:', err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Load custom content on document type change
   useEffect(() => {
     const saved = getSavedTemplates();
@@ -7597,10 +7672,13 @@ const PayrollSettings = ({ employees, settings, branchId }: { employees: Employe
       localStorage.setItem(STORAGE_KEY_TEMPLATES, JSON.stringify(saved));
 
       // Also save signatory details
-      localStorage.setItem(STORAGE_KEY_SIGNATORY, JSON.stringify({
+      const sigObj = {
         name: signatoryName,
         designation: signatoryDesignation
-      }));
+      };
+      localStorage.setItem(STORAGE_KEY_SIGNATORY, JSON.stringify(sigObj));
+
+      syncHrTemplatesToSupabase(saved, categories, sigObj);
 
       setIsSaved(true);
       setSaveStatusMsg("कागजातको बेहोरा तथा हस्ताक्षरकर्ता सुरक्षित भयो!");
@@ -7620,6 +7698,10 @@ const PayrollSettings = ({ employees, settings, branchId }: { employees: Employe
         const saved = getSavedTemplates();
         delete saved[selectedDocType];
         localStorage.setItem(STORAGE_KEY_TEMPLATES, JSON.stringify(saved));
+        syncHrTemplatesToSupabase(saved, categories, {
+          name: signatoryName,
+          designation: signatoryDesignation
+        });
       } catch (e) {
         console.error(e);
       }
@@ -7643,6 +7725,10 @@ const PayrollSettings = ({ employees, settings, branchId }: { employees: Employe
     setCategories(updated);
     try {
       localStorage.setItem(STORAGE_KEY_CATEGORIES, JSON.stringify(updated));
+      syncHrTemplatesToSupabase(getSavedTemplates(), updated, {
+        name: signatoryName,
+        designation: signatoryDesignation
+      });
     } catch (e) {
       console.error(e);
     }
@@ -7664,6 +7750,10 @@ const PayrollSettings = ({ employees, settings, branchId }: { employees: Employe
       setCategories(updated);
       try {
         localStorage.setItem(STORAGE_KEY_CATEGORIES, JSON.stringify(updated));
+        syncHrTemplatesToSupabase(getSavedTemplates(), updated, {
+          name: signatoryName,
+          designation: signatoryDesignation
+        });
       } catch (e) {
         console.error(e);
       }

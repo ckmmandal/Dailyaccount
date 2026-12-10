@@ -61,6 +61,7 @@ import {
   parseUserMfBranchAccess,
   scopeMicroFinanceData
 } from '../utils/mfBranchFilter';
+import { compressProfilePhoto } from '../utils/imageCompression';
 
 // Helper to calculate BS Maturity Date based on BS Open Date (YYYY-MM-DD) and Period in months
 const calculateBsMaturityDate = (openBs: string, periodMonths: number): string => {
@@ -2964,21 +2965,21 @@ export const MicroFinanceManagement: React.FC = () => {
   // Photo Upload Handler for Member
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const handleMemberPhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleMemberPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 2 * 1024 * 1024) {
-      alert('Photo size exceeds 2MB limit. Please choose a smaller photo.');
+    if (file.size > 5 * 1024 * 1024) {
+      alert('Photo size exceeds 5MB limit. Please choose a smaller photo.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = (uploadEvent) => {
-      const base64 = uploadEvent.target?.result as string;
-      if (base64) {
-        setMemberForm(prev => ({ ...prev, photoUrl: base64 }));
+    try {
+      const compressed = await compressProfilePhoto(file, 480, 0.78);
+      if (compressed) {
+        setMemberForm(prev => ({ ...prev, photoUrl: compressed }));
       }
-    };
-    reader.readAsDataURL(file);
+    } catch {
+      alert('Could not process photo. Please try a different image file.');
+    }
   };
 
   const handleRemoveMemberPhoto = () => {

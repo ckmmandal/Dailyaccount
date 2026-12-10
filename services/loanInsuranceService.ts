@@ -767,63 +767,20 @@ export const calculatePremium = (loanAmount: number, termMonths = 12, ratePerLak
   return Math.max(totalPremium, 100);
 };
 
-export const DEFAULT_INSURANCE_COMPANIES: InsurancePartnerCompany[] = [
-  {
-    id: 'comp_nli',
-    name: 'National Life Insurance Co. Ltd.',
-    code: 'NLI',
-    contactPerson: 'Sushil Kumar Sharma (Chief Underwriter)',
-    phone: '01-4445870 / 9851088770',
-    email: 'info@nationallife.com.np',
-    portalUrl: 'https://nationallife.com.np',
-    defaultPremiumRate: 0.35, // 0.35% per year
-    status: 'Active'
-  },
-  {
-    id: 'comp_nmi',
-    name: 'Nepal Micro Insurance Co. Ltd.',
-    code: 'NMI',
-    contactPerson: 'Surendra Prasad Yadav (Branch Incharge, Janakpur)',
-    phone: '01-5912440 / 9801239840',
-    email: 'micro@nepalmicro.com.np',
-    portalUrl: 'https://nepalmicro.com.np',
-    defaultPremiumRate: 0.35,
-    status: 'Active'
-  },
-  {
-    id: 'comp_sic',
-    name: 'Shikhar Insurance Co. Ltd.',
-    code: 'SIC',
-    contactPerson: 'Rajesh Kumar Karna (Sr. Claims Officer)',
-    phone: '01-4246101 / 9841203344',
-    email: 'claim@shikharinsurance.com',
-    portalUrl: 'https://shikharinsurance.com',
-    defaultPremiumRate: 0.40,
-    status: 'Active'
-  },
-  {
-    id: 'comp_sgic',
-    name: 'Sanima GIC Insurance Ltd.',
-    code: 'SGIC',
-    contactPerson: 'Amit Kumar Singh',
-    phone: '01-4541200',
-    email: 'care@sanimagic.com',
-    portalUrl: 'https://sanimagic.com',
-    defaultPremiumRate: 0.35,
-    status: 'Active'
-  },
-  {
-    id: 'comp_icpf',
-    name: 'Internal Cooperative Credit Protection Fund',
-    code: 'RAT-ICPF',
-    contactPerson: 'Chandra Shekhar Mandal (Manager / Admin)',
-    phone: '044-520123 / 9854020123',
-    email: 'info.rataulisaccos@gmail.com',
-    portalUrl: '',
-    defaultPremiumRate: 0.30,
-    status: 'Active'
-  }
+export const DEFAULT_INSURANCE_COMPANIES: InsurancePartnerCompany[] = [];
+
+const LEGACY_DEMO_COMPANY_SIGNATURES: Array<{ id: string; code: string }> = [
+  { id: 'comp_nli', code: 'NLI' },
+  { id: 'comp_nmi', code: 'NMI' },
+  { id: 'comp_sic', code: 'SIC' },
+  { id: 'comp_sgic', code: 'SGIC' },
+  { id: 'comp_icpf', code: 'RAT-ICPF' },
 ];
+
+const isLegacyDemoCompany = (c: Partial<InsurancePartnerCompany>): boolean =>
+  LEGACY_DEMO_COMPANY_SIGNATURES.some(
+    sig => String(c.id || '') === sig.id && (!c.code || String(c.code) === sig.code)
+  );
 
 const LEGACY_DEMO_RECORD_SIGNATURES: Array<{ id: string; policyNo: string; citizenshipNo: string }> = [
   { id: 'ins_rec_1', policyNo: 'POL-2024-001', citizenshipNo: '18-01-75-01234' },
@@ -1080,7 +1037,7 @@ export const loanInsuranceService = {
         termMonths,
         nomineeName: item.nomineeName || item.nominee_name || 'Legal Heir',
         nomineeRelation: item.nomineeRelation || item.nominee_relation || 'Nominee',
-        insuranceCompany: item.insuranceCompany || DEFAULT_INSURANCE_COMPANIES[0].name,
+        insuranceCompany: item.insuranceCompany || '',
         insuranceType: item.insuranceType || 'Credit Life Protection',
         status: (item.status as LoanInsuranceStatus) || 'start_policy',
         isFirstPolicy: item.isFirstPolicy ?? true,
@@ -1434,18 +1391,23 @@ export const loanInsuranceService = {
     return true;
   },
 
-  // Companies
+  // Companies (reads local cache only; never auto-seeds demo companies)
   getCompanies(): InsurancePartnerCompany[] {
     try {
       const stored = localStorage.getItem(STORAGE_KEYS.COMPANIES);
       if (stored) {
-        return JSON.parse(stored);
+        const parsed = JSON.parse(stored);
+        if (!Array.isArray(parsed)) return [];
+        const cleaned = parsed.filter((c: Partial<InsurancePartnerCompany>) => !isLegacyDemoCompany(c));
+        if (cleaned.length !== parsed.length) {
+          localStorage.setItem(STORAGE_KEYS.COMPANIES, JSON.stringify(cleaned));
+        }
+        return cleaned;
       }
     } catch {
       // ignore
     }
-    localStorage.setItem(STORAGE_KEYS.COMPANIES, JSON.stringify(DEFAULT_INSURANCE_COMPANIES));
-    return DEFAULT_INSURANCE_COMPANIES;
+    return [];
   },
 
   saveCompanies(companies: InsurancePartnerCompany[]): void {
@@ -1491,14 +1453,34 @@ export const loanInsuranceService = {
         updatedAt: Date.now()
       }))
       .sort((a, b) => a.termYears - b.termYears);
+    localMutationSeq++;
     localStorage.setItem(STORAGE_KEYS.RATES, JSON.stringify(cleaned));
+    if (supabase) {
+      void enqueueSupabaseWrite(async () => {
+        if (!supabase) return;
+        const { error } = await supabase
+          .from('settings')
+          .upsert({ id: 'insurance_rate_chart', data: cleaned }, { onConflict: 'id' });
+        if (error) console.warn('Supabase insurance_rate_chart upsert warning:', error.message);
+      });
+    }
     return cleaned;
   },
 
   resetRates(): LoanInsuranceRateRow[] {
     assertDayNotEnded();
     const defaults = DEFAULT_LOAN_INSURANCE_RATES.map(r => ({ ...r, updatedAt: Date.now() }));
+    localMutationSeq++;
     localStorage.setItem(STORAGE_KEYS.RATES, JSON.stringify(defaults));
+    if (supabase) {
+      void enqueueSupabaseWrite(async () => {
+        if (!supabase) return;
+        const { error } = await supabase
+          .from('settings')
+          .upsert({ id: 'insurance_rate_chart', data: defaults }, { onConflict: 'id' });
+        if (error) console.warn('Supabase insurance_rate_chart reset warning:', error.message);
+      });
+    }
     return defaults;
   },
 
@@ -1520,14 +1502,34 @@ export const loanInsuranceService = {
 
   saveNotices(notices: InsuranceNoticeItem[]): InsuranceNoticeItem[] {
     assertDayNotEnded();
+    localMutationSeq++;
     localStorage.setItem(STORAGE_KEYS.NOTICES, JSON.stringify(notices));
+    if (supabase) {
+      void enqueueSupabaseWrite(async () => {
+        if (!supabase) return;
+        const { error } = await supabase
+          .from('settings')
+          .upsert({ id: 'insurance_notices', data: notices }, { onConflict: 'id' });
+        if (error) console.warn('Supabase insurance_notices upsert warning:', error.message);
+      });
+    }
     return notices;
   },
 
   resetNotices(): InsuranceNoticeItem[] {
     assertDayNotEnded();
     const defaults = DEFAULT_INSURANCE_NOTICES.map(n => ({ ...n, points: [...n.points], updatedAt: Date.now() }));
+    localMutationSeq++;
     localStorage.setItem(STORAGE_KEYS.NOTICES, JSON.stringify(defaults));
+    if (supabase) {
+      void enqueueSupabaseWrite(async () => {
+        if (!supabase) return;
+        const { error } = await supabase
+          .from('settings')
+          .upsert({ id: 'insurance_notices', data: defaults }, { onConflict: 'id' });
+        if (error) console.warn('Supabase insurance_notices reset warning:', error.message);
+      });
+    }
     return defaults;
   },
 
@@ -1550,10 +1552,11 @@ export const loanInsuranceService = {
     }
 
     try {
-      const [recRes, clmRes, compRes] = await Promise.all([
+      const [recRes, clmRes, compRes, metaRes] = await Promise.all([
         supabase.from('loan_insurance_records').select('*').order('created_at', { ascending: false }),
         supabase.from('insurance_claims').select('*').order('created_at', { ascending: false }),
-        supabase.from('insurance_companies').select('*')
+        supabase.from('insurance_companies').select('*'),
+        supabase.from('settings').select('id, data').in('id', ['insurance_rate_chart', 'insurance_notices'])
       ]);
 
       // If another local mutation occurred while the fetch was in flight, never overwrite fresher local state
@@ -1563,6 +1566,22 @@ export const loanInsuranceService = {
           claims: this.getClaims(),
           companies: this.getCompanies()
         };
+      }
+
+      if (!metaRes.error && Array.isArray(metaRes.data)) {
+        let metaHydrated = false;
+        for (const row of metaRes.data as Array<{ id: string; data: unknown }>) {
+          if (row.id === 'insurance_rate_chart' && Array.isArray(row.data) && row.data.length > 0) {
+            localStorage.setItem(STORAGE_KEYS.RATES, JSON.stringify(row.data));
+            metaHydrated = true;
+          } else if (row.id === 'insurance_notices' && Array.isArray(row.data)) {
+            localStorage.setItem(STORAGE_KEYS.NOTICES, JSON.stringify(row.data));
+            metaHydrated = true;
+          }
+        }
+        if (metaHydrated && typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('insuranceMetaUpdated'));
+        }
       }
 
       let finalRecords = localRecords;
@@ -1606,11 +1625,21 @@ export const loanInsuranceService = {
 
       let finalCompanies = localCompanies;
       if (!compRes.error && Array.isArray(compRes.data)) {
-        if (compRes.data.length > 0) {
-          finalCompanies = (compRes.data as Record<string, unknown>[]).map(mapRowToCompany);
-          localStorage.setItem(STORAGE_KEYS.COMPANIES, JSON.stringify(finalCompanies));
-        } else if (localCompanies.length > 0) {
-          await syncCompaniesToSupabase(localCompanies);
+        const mappedCompanies = (compRes.data as Record<string, unknown>[]).map(mapRowToCompany);
+        const demoCompanyIds = mappedCompanies.filter(isLegacyDemoCompany).map(c => c.id);
+        finalCompanies = mappedCompanies.filter(c => !isLegacyDemoCompany(c));
+        localStorage.setItem(STORAGE_KEYS.COMPANIES, JSON.stringify(finalCompanies));
+
+        // Permanently purge legacy auto-seeded demo partner companies from Supabase if still present
+        if (demoCompanyIds.length > 0 && supabase) {
+          void enqueueSupabaseWrite(async () => {
+            if (!supabase) return;
+            try {
+              await supabase.from('insurance_companies').delete().in('id', demoCompanyIds);
+            } catch (err) {
+              console.warn('Supabase legacy demo insurance_companies cleanup failed:', err);
+            }
+          });
         }
       }
 

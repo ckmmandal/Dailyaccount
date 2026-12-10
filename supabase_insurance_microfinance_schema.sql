@@ -511,16 +511,8 @@ TO anon, authenticated, service_role;
 
 
 -- ############################################################################
--- PART E: DEFAULT SEED DATA (INSURANCE COMPANIES & MF SETTINGS)
+-- PART E: DEFAULT SETTINGS (NO DUMMY COMPANY / MEMBER SEED DATA)
 -- ############################################################################
-
-INSERT INTO public.insurance_companies (id, name, code, contact_person, phone, email, portal_url, default_premium_rate, status) VALUES
-('comp_nli', 'National Life Insurance Co. Ltd.', 'NLI', 'Sushil Kumar Sharma (Chief Underwriter)', '01-4445870 / 9851088770', 'info@nationallife.com.np', 'https://nationallife.com.np', 0.35, 'Active'),
-('comp_nmi', 'Nepal Micro Insurance Co. Ltd.', 'NMI', 'Surendra Prasad Yadav (Branch Incharge, Janakpur)', '01-5912440 / 9801239840', 'micro@nepalmicro.com.np', 'https://nepalmicro.com.np', 0.35, 'Active'),
-('comp_sic', 'Shikhar Insurance Co. Ltd.', 'SIC', 'Rajesh Kumar Karna (Sr. Claims Officer)', '01-4246101 / 9841203344', 'claim@shikharinsurance.com', 'https://shikharinsurance.com', 0.40, 'Active'),
-('comp_sgic', 'Sanima GIC Insurance Ltd.', 'SGIC', 'Amit Kumar Singh', '01-4541200', 'care@sanimagic.com', 'https://sanimagic.com', 0.35, 'Active'),
-('comp_icpf', 'Internal Cooperative Credit Protection Fund', 'RAT-ICPF', 'Chandra Shekhar Mandal (Manager / Admin)', '044-520123 / 9854020123', 'info.rataulisaccos@gmail.com', '', 0.30, 'Active')
-ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO public.mf_settings (id, data) VALUES
 (
@@ -535,7 +527,7 @@ INSERT INTO public.mf_settings (id, data) VALUES
             {"id": "sch-2", "name": "Agriculture & Livestock Loan", "rate": 13, "maxLimit": 500000, "maxMonths": 36},
             {"id": "sch-3", "name": "Emergency Loan", "rate": 12, "maxLimit": 50000, "maxMonths": 12}
         ],
-        "fieldOfficers": ["Ramesh Sharma", "Sita Ram Yadav", "Prakash Mandal"]
+        "fieldOfficers": []
     }'::jsonb
 )
 ON CONFLICT (id) DO NOTHING;

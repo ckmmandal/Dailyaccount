@@ -1,5 +1,9 @@
 import NepaliDate from 'nepali-date-converter';
 import { SystemSettings } from '../types';
+import {
+  findFiscalYearLockForDate,
+  buildFiscalYearLockedMessage
+} from './fiscalYearLock';
 
 export function getTodayBsDateStr(): string {
   try {
@@ -50,6 +54,13 @@ export function isBackDateEntryAllowed(settings?: SystemSettings | null): boolea
   return effective.allowBackDateEntry !== false;
 }
 
+export function isDateLockedByFiscalYear(dateStr?: string | null, settings?: SystemSettings | null): boolean {
+  if (!dateStr) return false;
+  const effective = settings || getStoredSystemSettings();
+  const targetBs = toNormalizedBsDateStr(dateStr);
+  return findFiscalYearLockForDate(targetBs, effective).locked;
+}
+
 export function isBackDate(dateStr?: string | null): boolean {
   if (!dateStr) return false;
   const targetBs = toNormalizedBsDateStr(dateStr);
@@ -81,12 +92,19 @@ export function isNonTodayDate(dateStr?: string | null): boolean {
 }
 
 export function isBackDateBlockedForEntry(dateStr?: string | null, settings?: SystemSettings | null): boolean {
+  // Fiscal Year Audit-Lock always takes precedence, even when Back-Date Entry is allowed
+  if (isDateLockedByFiscalYear(dateStr, settings)) return true;
   if (isBackDateEntryAllowed(settings)) return false;
   return isNonTodayDate(dateStr);
 }
 
-export function getBackDateBlockedMessage(dateStr?: string | null): string {
+export function getBackDateBlockedMessage(dateStr?: string | null, settings?: SystemSettings | null): string {
   const targetBs = toNormalizedBsDateStr(dateStr);
+  const effective = settings || getStoredSystemSettings();
+  const fyLock = findFiscalYearLockForDate(targetBs, effective);
+  if (fyLock.locked) {
+    return buildFiscalYearLockedMessage(targetBs, fyLock);
+  }
   const todayBs = getTodayBsDateStr();
   return `Entry for ${targetBs} is not allowed. Only today's date (${todayBs}) is permitted. (कृपया आजको मिति ${todayBs} मात्र प्रयोग गर्नुहोस्।)`;
 }

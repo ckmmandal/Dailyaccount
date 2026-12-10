@@ -53,7 +53,7 @@ import { isPasswordExpired } from './utils/passwordPolicy';
 import { getUserChatProfile, isMessageFromMe, isMessageForMe, playChatNotificationSound, triggerBrowserNotification } from './utils/chatHelpers';
 import { isDayEndedForBranch, canPerformDayOpen, normalizeLockBranchId } from './utils/dayEndLock';
 import { getTodayBsDateStr, toNormalizedBsDateStr } from './utils/backDateControl';
-import { resolveCanonicalBranchKey, parseUserMfBranchAccess, scopeMicroFinanceData } from './utils/mfBranchFilter';
+import { resolveCanonicalBranchKey, parseUserAlertsBranchAccess, scopeMicroFinanceData } from './utils/mfBranchFilter';
 
 // Individual Slip Print View for Profile Link
 const InternalSalarySlipPrintView = ({ slip, employee, onClose }: { slip: PayrollRecord, employee: any, onClose: () => void }) => {
@@ -361,6 +361,14 @@ const AppLayout: React.FC = () => {
       fetchStatuses();
     };
 
+    const handleStatusStorage = (e: StorageEvent) => {
+      // Only re-fetch when branch status/holiday keys change, not unrelated localStorage writes
+      if (e && e.key && !e.key.includes('branch_manual_statuses') && !e.key.includes('app_holidays') && !e.key.includes('weekend_days')) {
+        return;
+      }
+      fetchStatuses();
+    };
+
     const handleDayEndBlocked = (e: Event) => {
       const customEvt = e as CustomEvent<{ message?: string }>;
       const msg = customEvt?.detail?.message || 'Day Closed: End Day has been completed. No entries can be made until Day Open is activated.';
@@ -372,8 +380,8 @@ const AppLayout: React.FC = () => {
     };
 
     let lastBsDate = getTodayBsDateStr();
-    fetchStatuses();
-    const interval = setInterval(() => {
+    const checkDateRolloverAndRefresh = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       const currentBs = getTodayBsDateStr();
       if (currentBs !== lastBsDate) {
         lastBsDate = currentBs;
@@ -391,17 +399,27 @@ const AppLayout: React.FC = () => {
         window.dispatchEvent(new CustomEvent('branchDayStatusChanged', { detail: { dateBs: currentBs } }));
       }
       fetchStatuses();
-    }, 30000); // 30s auto-refresh + calendar rollover check
+    };
+
+    fetchStatuses();
+    const interval = setInterval(checkDateRolloverAndRefresh, 180000); // 3m auto-refresh (paused while tab hidden)
+    const handleVisibilityRefresh = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        checkDateRolloverAndRefresh();
+      }
+    };
     window.addEventListener('branchDayStatusChanged', handleDayStatusChanged);
     window.addEventListener('dayEndEntryBlocked', handleDayEndBlocked);
-    window.addEventListener('storage', handleDayStatusChanged);
+    window.addEventListener('storage', handleStatusStorage);
+    document.addEventListener('visibilitychange', handleVisibilityRefresh);
     return () => {
       isMounted = false;
       clearInterval(interval);
       if (blockToastTimer) clearTimeout(blockToastTimer);
       window.removeEventListener('branchDayStatusChanged', handleDayStatusChanged);
       window.removeEventListener('dayEndEntryBlocked', handleDayEndBlocked);
-      window.removeEventListener('storage', handleDayStatusChanged);
+      window.removeEventListener('storage', handleStatusStorage);
+      document.removeEventListener('visibilitychange', handleVisibilityRefresh);
     };
   }, []);
 
@@ -664,7 +682,7 @@ const AppLayout: React.FC = () => {
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       checkUnreadChat();
-    }, 30000);
+    }, 120000); // 2m fallback poll (instant delivery handled via Realtime broadcast)
     
     const handleMsgEvt = (e: { detail?: ChatMessage } | Event) => {
       checkUnreadChat();
@@ -695,6 +713,10 @@ const AppLayout: React.FC = () => {
     };
 
     const handleReadEvt = () => checkUnreadChat();
+    const handleChatStorageEvt = (e: StorageEvent) => {
+      if (e && e.key && !e.key.includes('chat_messages')) return;
+      checkUnreadChat();
+    };
 
     let bc: BroadcastChannel | null = null;
     try {
@@ -715,14 +737,14 @@ const AppLayout: React.FC = () => {
     window.addEventListener('saccos_chat_message', handleMsgEvt);
     window.addEventListener('saccos_chat_delete', handleMsgEvt);
     window.addEventListener('saccos_chat_read', handleReadEvt);
-    window.addEventListener('storage', handleMsgEvt);
+    window.addEventListener('storage', handleChatStorageEvt);
 
     return () => {
       clearInterval(interval);
       window.removeEventListener('saccos_chat_message', handleMsgEvt);
       window.removeEventListener('saccos_chat_delete', handleMsgEvt);
       window.removeEventListener('saccos_chat_read', handleReadEvt);
-      window.removeEventListener('storage', handleMsgEvt);
+      window.removeEventListener('storage', handleChatStorageEvt);
       if (bc) bc.close();
     };
   }, [user?.id, appUserProfile, isChatOpen]);
@@ -812,7 +834,8 @@ const AppLayout: React.FC = () => {
     }
     
     // Check 1-day alerts: Bima Maturity, Loan Maturity, Saving Maturity, and Active Notices matching today
-    const checkDailyAlerts = async () => {
+    const checkDailyAlerts = async (options?: { allowRemoteFetch?: boolean }) => {
+      const allowRemote = options?.allowRemoteFetch !== false;
       const todayBs = getTodayBsDateStr();
       const now = new Date();
       const todayLocalStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -830,6 +853,16 @@ const AppLayout: React.FC = () => {
         return ts >= todayLocalStart && ts < todayLocalEnd;
       };
 
+      // Determine branch scope for Header Alerts (Bima Maturity, Loan Maturity, Saving Maturity)
+      // Default: strictly logged-in / default branch only. All/Selected branches only when explicitly permitted (or Super Admin).
+      const loggedInKey = resolveCanonicalBranchKey(branch?.id || branch?.name || user?.branchId, combinedBranches) || 'main';
+      const alertsAccess = parseUserAlertsBranchAccess(user?.permissions, role?.permissions, loggedInKey, combinedBranches);
+      const targetAlertBranchKeys =
+        isSuperAdmin || alertsAccess.mode === 'all'
+          ? []
+          : (alertsAccess.allowedBranchKeys.length > 0 ? alertsAccess.allowedBranchKeys : [loggedInKey]);
+      const allowedAlertBranchSet = targetAlertBranchKeys.length > 0 ? new Set(targetAlertBranchKeys) : null;
+
       try {
         const insRecords = loanInsuranceService.getRecords();
         const bimaToday = insRecords.filter(r => {
@@ -837,6 +870,10 @@ const AppLayout: React.FC = () => {
           if (r.hiddenReportTabs?.includes('expired')) return false;
           const st = (r.status || '').toLowerCase();
           if (['closed', 'rejected', 'settled', 'deactivated', 'claimed'].includes(st)) return false;
+          if (allowedAlertBranchSet) {
+            const recBranchKey = resolveCanonicalBranchKey(r.branchId || '1', combinedBranches) || 'main';
+            if (!allowedAlertBranchSet.has(recBranchKey)) return false;
+          }
           return (
             isDateToday(r.policyExpiryDate || r.maturity_date) ||
             isDateToday(r.policyExpiryDateBs) ||
@@ -850,35 +887,33 @@ const AppLayout: React.FC = () => {
       }
 
       try {
-        const loggedInKey = resolveCanonicalBranchKey(branch?.id || branch?.name || user?.branchId, combinedBranches);
-        const mfAccess = parseUserMfBranchAccess(user?.permissions, role?.permissions, loggedInKey, combinedBranches);
-        const targetBranchKeys = isSuperAdmin || mfAccess.mode === 'all' ? [] : mfAccess.allowedBranchKeys;
-
         let centersRaw = microFinanceService.getCenters();
         let groupsRaw = microFinanceService.getGroups();
         let membersRaw = microFinanceService.getMembers();
-        let loansRaw: Awaited<ReturnType<typeof microFinanceService.fetchActiveLoansFromSupabase>>;
-        let savingsRaw: Awaited<ReturnType<typeof microFinanceService.fetchSavingsFromSupabase>>;
+        let loansRaw = microFinanceService.getLoans();
+        let savingsRaw = microFinanceService.getSavings();
 
-        if (targetBranchKeys.length > 0 && (centersRaw.length === 0 || membersRaw.length === 0)) {
-          const allMf = await microFinanceService.fetchAllFromSupabase().catch(() => null);
-          if (allMf) {
-            centersRaw = allMf.centers;
-            groupsRaw = allMf.groups;
-            membersRaw = allMf.members;
-            loansRaw = allMf.loans;
-            savingsRaw = allMf.savings;
+        if (allowRemote) {
+          if (targetAlertBranchKeys.length > 0 && (centersRaw.length === 0 || membersRaw.length === 0)) {
+            const allMf = await microFinanceService.fetchAllFromSupabase().catch(() => null);
+            if (allMf) {
+              centersRaw = allMf.centers;
+              groupsRaw = allMf.groups;
+              membersRaw = allMf.members;
+              loansRaw = allMf.loans;
+              savingsRaw = allMf.savings;
+            } else {
+              [loansRaw, savingsRaw] = await Promise.all([
+                microFinanceService.fetchActiveLoansFromSupabase().catch(() => microFinanceService.getLoans()),
+                microFinanceService.fetchSavingsFromSupabase().catch(() => microFinanceService.getSavings())
+              ]);
+            }
           } else {
             [loansRaw, savingsRaw] = await Promise.all([
               microFinanceService.fetchActiveLoansFromSupabase().catch(() => microFinanceService.getLoans()),
               microFinanceService.fetchSavingsFromSupabase().catch(() => microFinanceService.getSavings())
             ]);
           }
-        } else {
-          [loansRaw, savingsRaw] = await Promise.all([
-            microFinanceService.fetchActiveLoansFromSupabase().catch(() => microFinanceService.getLoans()),
-            microFinanceService.fetchSavingsFromSupabase().catch(() => microFinanceService.getSavings())
-          ]);
         }
 
         const scopedMf = scopeMicroFinanceData({
@@ -887,7 +922,7 @@ const AppLayout: React.FC = () => {
           members: membersRaw,
           savings: Array.isArray(savingsRaw) ? savingsRaw : [],
           loans: Array.isArray(loansRaw) ? loansRaw : [],
-          targetBranchKeys,
+          targetBranchKeys: targetAlertBranchKeys,
           branches: combinedBranches
         });
 
@@ -908,7 +943,10 @@ const AppLayout: React.FC = () => {
       }
 
       try {
-        const notices = await storageService.getNotices(branch?.id);
+        // Use lightweight metadata query (skips heavy base64 attachment downloads) for daily alert badge
+        const notices = allowRemote
+          ? await storageService.getNoticeSummaries(branch?.id)
+          : await storageService.getNoticeSummaries(branch?.id, { localOnly: true });
         const todayNotices = Array.isArray(notices)
           ? notices.filter(n => n.status === 'Active' && (isDateToday(n.date) || isCreatedToday(n.createdAt)))
           : [];
@@ -918,31 +956,48 @@ const AppLayout: React.FC = () => {
       }
     };
 
+    const DAILY_ALERTS_REMOTE_COOLDOWN_MS = 30 * 60 * 1000; // 30 minutes (maturity alerts are date-based)
     let lastDailyAlertsSyncAt = Date.now();
     const runDailyAlertsIfVisible = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
       lastDailyAlertsSyncAt = Date.now();
-      void checkDailyAlerts();
+      void checkDailyAlerts({ allowRemoteFetch: true });
     };
     const handleDailyAlertsFocus = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      if (Date.now() - lastDailyAlertsSyncAt < 5 * 60 * 1000) return;
+      if (Date.now() - lastDailyAlertsSyncAt < DAILY_ALERTS_REMOTE_COOLDOWN_MS) return;
       lastDailyAlertsSyncAt = Date.now();
-      void checkDailyAlerts();
+      void checkDailyAlerts({ allowRemoteFetch: true });
+    };
+    const handleLocalAlertsUpdate = () => {
+      void checkDailyAlerts({ allowRemoteFetch: false });
+    };
+    const handleAlertsStorage = (e: StorageEvent) => {
+      if (
+        e &&
+        e.key &&
+        !e.key.includes('mf_loans') &&
+        !e.key.includes('mf_savings') &&
+        !e.key.includes('notices') &&
+        !e.key.includes('loan_insurance')
+      ) {
+        return;
+      }
+      void checkDailyAlerts({ allowRemoteFetch: false });
     };
 
-    checkDailyAlerts();
-    const interval = setInterval(runDailyAlertsIfVisible, 5 * 60 * 1000);
-    window.addEventListener('storage', checkDailyAlerts);
+    void checkDailyAlerts({ allowRemoteFetch: true });
+    const interval = setInterval(runDailyAlertsIfVisible, DAILY_ALERTS_REMOTE_COOLDOWN_MS);
+    window.addEventListener('storage', handleAlertsStorage);
     window.addEventListener('focus', handleDailyAlertsFocus);
-    window.addEventListener('saccos_popup_notice_updated', checkDailyAlerts);
-    window.addEventListener('mf_savings_updated', checkDailyAlerts);
+    window.addEventListener('saccos_popup_notice_updated', handleLocalAlertsUpdate);
+    window.addEventListener('mf_savings_updated', handleLocalAlertsUpdate);
     return () => {
       clearInterval(interval);
-      window.removeEventListener('storage', checkDailyAlerts);
+      window.removeEventListener('storage', handleAlertsStorage);
       window.removeEventListener('focus', handleDailyAlertsFocus);
-      window.removeEventListener('saccos_popup_notice_updated', checkDailyAlerts);
-      window.removeEventListener('mf_savings_updated', checkDailyAlerts);
+      window.removeEventListener('saccos_popup_notice_updated', handleLocalAlertsUpdate);
+      window.removeEventListener('mf_savings_updated', handleLocalAlertsUpdate);
     };
   }, [branch, isSuperAdmin, user?.branchId, user?.permissions, role?.permissions, combinedBranches]);
 

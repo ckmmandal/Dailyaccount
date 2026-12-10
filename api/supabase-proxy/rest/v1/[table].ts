@@ -161,8 +161,32 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const hasPerm = (perm: string) => isAdmin || permissions.has(perm);
 
-    if (table === "audit_logs" && (method === "DELETE" || method === "PATCH" || method === "PUT")) {
-      return res.status(403).json({ message: "Audit logs cannot be modified or deleted." });
+    if (table === "audit_logs" && (method === "PATCH" || method === "PUT")) {
+      return res.status(403).json({ message: "Audit logs cannot be modified." });
+    }
+    if (table === "audit_logs" && method === "DELETE") {
+      if (!isAdmin) {
+        return res.status(403).json({ message: "Administrator privileges are required to prune old audit logs." });
+      }
+      const tsParam = typeof req.query.timestamp === "string" ? req.query.timestamp.trim() : "";
+      const createdParam = typeof req.query.created_at === "string" ? req.query.created_at.trim() : "";
+      const minCutoffMs = Date.now() - 6 * 24 * 60 * 60 * 1000;
+      let validRetentionCutoff = false;
+      if (tsParam.startsWith("lt.")) {
+        const parsedMs = Number(tsParam.slice(3));
+        if (Number.isFinite(parsedMs) && parsedMs > 0 && parsedMs <= minCutoffMs) {
+          validRetentionCutoff = true;
+        }
+      }
+      if (!validRetentionCutoff && createdParam.startsWith("lt.")) {
+        const parsedMs = Date.parse(createdParam.slice(3));
+        if (Number.isFinite(parsedMs) && parsedMs > 0 && parsedMs <= minCutoffMs) {
+          validRetentionCutoff = true;
+        }
+      }
+      if (!validRetentionCutoff) {
+        return res.status(403).json({ message: "Only audit logs older than the retention window can be pruned." });
+      }
     }
     if (!isReadOnly && SETTINGS_GOVERNANCE_TABLES.has(table) && !hasPerm("manage_settings")) {
       return res.status(403).json({ message: "Administrator or Settings permissions are required to modify this resource." });

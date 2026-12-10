@@ -5,6 +5,7 @@ import { NepaliDatePicker } from './NepaliDatePicker';
 import { ConfirmationModal } from './ConfirmationModal';
 import { storageService } from '../services/storageService';
 import { productService } from '../services/productService';
+import { supabase } from '../services/supabase';
 import { useAuth } from '../AuthContext';
 import { SystemSettings, FDRecordItem, SavingProduct } from '../types';
 import NepaliDate from 'nepali-date-converter';
@@ -232,6 +233,33 @@ export const FDCertificateModal: React.FC<{ onClose: () => void }> = ({ onClose 
   const [isEditingTerms, setIsEditingTerms] = useState(false);
   const [editingTerms, setEditingTerms] = useState<FDTermItem[]>(terms);
 
+  // Hydrate FD custom terms from Supabase on mount
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data, error } = await supabase
+          .from('settings')
+          .select('data')
+          .eq('id', 'fd_certificate_custom_terms')
+          .maybeSingle();
+        if (cancelled || error || !data?.data) return;
+        const payload = data.data as { terms?: FDTermItem[] } | FDTermItem[];
+        const remoteTerms = Array.isArray(payload) ? payload : payload.terms;
+        if (Array.isArray(remoteTerms) && remoteTerms.length > 0) {
+          setTerms(remoteTerms);
+          setEditingTerms(remoteTerms);
+          localStorage.setItem('FD_CERTIFICATE_CUSTOM_TERMS', JSON.stringify(remoteTerms));
+        }
+      } catch (err) {
+        console.warn('Could not hydrate FD custom terms from Supabase:', err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Dynamic Saving Products configured in Admin Center with MF & FD check
   const [fdSavingProducts, setFdSavingProducts] = useState<SavingProduct[]>([]);
 
@@ -291,6 +319,12 @@ export const FDCertificateModal: React.FC<{ onClose: () => void }> = ({ onClose 
     } catch (e) {
       console.error("Error saving FD terms:", e);
     }
+    void supabase
+      .from('settings')
+      .upsert({ id: 'fd_certificate_custom_terms', data: { terms: editingTerms } }, { onConflict: 'id' })
+      .then(({ error }) => {
+        if (error) console.warn('Supabase fd_certificate_custom_terms upsert warning:', error.message);
+      });
     setIsEditingTerms(false);
   };
 
@@ -302,6 +336,13 @@ export const FDCertificateModal: React.FC<{ onClose: () => void }> = ({ onClose 
     } catch (e) {
       console.error("Error resetting FD terms:", e);
     }
+    void supabase
+      .from('settings')
+      .delete()
+      .eq('id', 'fd_certificate_custom_terms')
+      .then(({ error }) => {
+        if (error) console.warn('Supabase fd_certificate_custom_terms delete warning:', error.message);
+      });
     setIsEditingTerms(false);
   };
 

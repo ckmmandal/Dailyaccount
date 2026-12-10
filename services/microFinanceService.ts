@@ -1023,7 +1023,42 @@ const safeSetLocalStorage = (key: string, value: unknown): void => {
   }
 };
 
+// Egress-saving in-memory sync cache & in-flight deduplication for Micro-Finance Supabase fetches
+const MF_FETCH_TTL_MS = 5 * 60 * 1000; // 5 minutes for savings/loans
+const MF_ALL_FETCH_TTL_MS = 3 * 60 * 1000; // 3 minutes for full MF hydration
+const mfSyncMeta: {
+  savingsFetchedAt: number;
+  loansFetchedAt: number;
+  allFetchedAt: number;
+  inFlightSavings: Promise<MFSavingsRecord[]> | null;
+  inFlightLoans: Promise<MFLoanRecord[]> | null;
+  inFlightAll: Promise<{
+    centers: MFCenter[];
+    groups: MFSamuhGroup[];
+    members: MFMember[];
+    savings: MFSavingsRecord[];
+    loans: MFLoanRecord[];
+    sheets: MFCollectionSheet[];
+    signatureSheets: MFSignatureSheet[];
+    settings: MFSettings;
+  }> | null;
+} = {
+  savingsFetchedAt: 0,
+  loansFetchedAt: 0,
+  allFetchedAt: 0,
+  inFlightSavings: null,
+  inFlightLoans: null,
+  inFlightAll: null
+};
+
+const invalidateMfSyncCache = (table?: string): void => {
+  if (!table || table === 'mf_savings') mfSyncMeta.savingsFetchedAt = 0;
+  if (!table || table === 'mf_loans') mfSyncMeta.loansFetchedAt = 0;
+  mfSyncMeta.allFetchedAt = 0;
+};
+
 const bgUpsert = async (table: string, rows: Record<string, unknown>[]): Promise<void> => {
+  invalidateMfSyncCache(table);
   if (!supabase || rows.length === 0) return;
   const CHUNK_SIZE = 500;
   try {
@@ -1097,6 +1132,7 @@ const fetchAllRowsPaginated = async (
 };
 
 const bgDelete = async (table: string, id: string): Promise<void> => {
+  invalidateMfSyncCache(table);
   if (!supabase || !id) return;
   try {
     const { error } = await supabase.from(table).delete().eq('id', id);
@@ -1416,22 +1452,35 @@ export const microFinanceService = {
     notifySavingsUpdated();
   },
 
-  fetchSavingsFromSupabase: async (): Promise<MFSavingsRecord[]> => {
+  fetchSavingsFromSupabase: async (options?: { force?: boolean }): Promise<MFSavingsRecord[]> => {
     const localSavings = microFinanceService.getSavings();
-    try {
-      const { data, error } = await fetchAllRowsPaginated('mf_savings');
-      if (!error && Array.isArray(data)) {
-        const mapped = data.map(mapRowToSaving);
-        const demoIds = mapped.filter(isLegacyDemoSaving).map(s => s.id);
-        const cleaned = mapped.filter(s => !isLegacyDemoSaving(s));
-        if (demoIds.length > 0) void bgPurgeDemoIds('mf_savings', demoIds);
-        safeSetLocalStorage(STORAGE_KEYS.SAVINGS, cleaned);
-        return cleaned;
+    if (!options?.force) {
+      if (mfSyncMeta.inFlightSavings) return mfSyncMeta.inFlightSavings;
+      if (mfSyncMeta.savingsFetchedAt > 0 && Date.now() - mfSyncMeta.savingsFetchedAt < MF_FETCH_TTL_MS) {
+        return localSavings;
       }
-    } catch (e) {
-      console.warn('Failed to fetch savings from Supabase, using local cache:', e);
     }
-    return localSavings;
+    const run = (async (): Promise<MFSavingsRecord[]> => {
+      try {
+        const { data, error } = await fetchAllRowsPaginated('mf_savings');
+        if (!error && Array.isArray(data)) {
+          const mapped = data.map(mapRowToSaving);
+          const demoIds = mapped.filter(isLegacyDemoSaving).map(s => s.id);
+          const cleaned = mapped.filter(s => !isLegacyDemoSaving(s));
+          if (demoIds.length > 0) void bgPurgeDemoIds('mf_savings', demoIds);
+          safeSetLocalStorage(STORAGE_KEYS.SAVINGS, cleaned);
+          mfSyncMeta.savingsFetchedAt = Date.now();
+          return cleaned;
+        }
+      } catch (e) {
+        console.warn('Failed to fetch savings from Supabase, using local cache:', e);
+      }
+      return localSavings;
+    })().finally(() => {
+      mfSyncMeta.inFlightSavings = null;
+    });
+    mfSyncMeta.inFlightSavings = run;
+    return run;
   },
 
   addSaving: (saving: Omit<MFSavingsRecord, 'id' | 'createdAt'>): MFSavingsRecord => {
@@ -1611,21 +1660,9 @@ export const microFinanceService = {
     try {
       const row = mapLoanToRow(loan);
       const { error } = await supabase.from('mf_loans').upsert(row, { onConflict: 'id' });
-      if (!error) return;
-
-      // Fallback if mf_loans SQL migration hasn't been executed yet: keep both stores in sync
-      const activeLoans = microFinanceService.getLoans();
-      const closedLoans = getClosedLoansLocalRaw();
-      await Promise.all([
-        supabase.from('daily_data').upsert({
-          id: 'MF_ACTIVE_LOANS_STORE',
-          data: { loans: activeLoans, updatedAt: Date.now() }
-        }),
-        supabase.from('daily_data').upsert({
-          id: 'MF_CLOSED_LOANS_ARCHIVE',
-          data: { loans: closedLoans, updatedAt: Date.now() }
-        })
-      ]);
+      if (error) {
+        console.warn('Supabase mf_loans upsert warning:', error.message);
+      }
     } catch (e) {
       console.warn('Supabase loan upsert skipped (offline/local fallback active):', e);
     }
@@ -1634,50 +1671,60 @@ export const microFinanceService = {
   deleteLoanFromSupabase: async (id: string): Promise<void> => {
     try {
       const { error } = await supabase.from('mf_loans').delete().eq('id', id);
-      if (!error) return;
-      await supabase.from('daily_data').upsert({
-        id: 'MF_ACTIVE_LOANS_STORE',
-        data: { loans: microFinanceService.getLoans(), updatedAt: Date.now() }
-      });
+      if (error) {
+        console.warn('Supabase mf_loans delete warning:', error.message);
+      }
     } catch (e) {
       console.warn('Supabase loan delete skipped:', e);
     }
   },
 
-  // Fetch ONLY ACTIVE & MATURED loans from Supabase (excludes CLOSED to keep data load light)
-  fetchActiveLoansFromSupabase: async (): Promise<MFLoanRecord[]> => {
-    const localActive = microFinanceService.getLoans();
-    try {
-      const { data, error } = await fetchAllRowsPaginated('mf_loans', {
-        orderColumn: 'created_at',
-        filter: { column: 'status', op: 'neq', value: 'CLOSED' }
-      });
-
-      if (!error && Array.isArray(data)) {
-        const mappedAll = data.map(r => mapRowToLoan(r as unknown as SupabaseLoanRow));
-        const demoIds = mappedAll.filter(isLegacyDemoLoan).map(l => l.id);
-        if (demoIds.length > 0) void bgPurgeDemoIds('mf_loans', demoIds);
-        const mapped = mappedAll.filter(l => !isLegacyDemoLoan(l) && !isLoanStatusClosed(l.status));
-        safeSetLocalStorage(STORAGE_KEYS.LOANS, mapped);
-        return mapped;
-      }
-
-      // Fallback store if mf_loans table does not exist yet
-      const { data: fallbackRow } = await supabase
-        .from('daily_data')
-        .select('data')
-        .eq('id', 'MF_ACTIVE_LOANS_STORE')
-        .maybeSingle();
-
-      if (fallbackRow?.data?.loans && Array.isArray(fallbackRow.data.loans)) {
-        const remoteActive = (fallbackRow.data.loans as MFLoanRecord[]).filter(l => !isLegacyDemoLoan(l) && !isLoanStatusClosed(l.status));
-        safeSetLocalStorage(STORAGE_KEYS.LOANS, remoteActive);
-        return remoteActive;
-      }
-    } catch (e) {
-      console.warn('Failed to fetch active loans from Supabase, using local cache:', e);
+  migrateLegacyLoans: async (loans: MFLoanRecord[]): Promise<number> => {
+    const validLoans = loans.filter(l => l && l.id && !isLegacyDemoLoan(l));
+    if (validLoans.length === 0) return 0;
+    const rows = validLoans.map(mapLoanToRow);
+    for (let i = 0; i < rows.length; i += 50) {
+      const chunk = rows.slice(i, i + 50);
+      const { error } = await supabase.from('mf_loans').upsert(chunk, { onConflict: 'id' });
+      if (error) throw new Error(error.message);
     }
-    return localActive;
+    return rows.length;
+  },
+
+  // Fetch ONLY ACTIVE & MATURED loans from Supabase (excludes CLOSED to keep data load light)
+  fetchActiveLoansFromSupabase: async (options?: { force?: boolean }): Promise<MFLoanRecord[]> => {
+    const localActive = microFinanceService.getLoans();
+    if (!options?.force) {
+      if (mfSyncMeta.inFlightLoans) return mfSyncMeta.inFlightLoans;
+      if (mfSyncMeta.loansFetchedAt > 0 && Date.now() - mfSyncMeta.loansFetchedAt < MF_FETCH_TTL_MS) {
+        return localActive;
+      }
+    }
+    const run = (async (): Promise<MFLoanRecord[]> => {
+      try {
+        const { data, error } = await fetchAllRowsPaginated('mf_loans', {
+          orderColumn: 'created_at',
+          filter: { column: 'status', op: 'neq', value: 'CLOSED' }
+        });
+
+        if (!error && Array.isArray(data)) {
+          const mappedAll = data.map(r => mapRowToLoan(r as unknown as SupabaseLoanRow));
+          const demoIds = mappedAll.filter(isLegacyDemoLoan).map(l => l.id);
+          if (demoIds.length > 0) void bgPurgeDemoIds('mf_loans', demoIds);
+          const mapped = mappedAll.filter(l => !isLegacyDemoLoan(l) && !isLoanStatusClosed(l.status));
+          safeSetLocalStorage(STORAGE_KEYS.LOANS, mapped);
+          mfSyncMeta.loansFetchedAt = Date.now();
+          return mapped;
+        }
+      } catch (e) {
+        console.warn('Failed to fetch active loans from Supabase, using local cache:', e);
+      }
+      return localActive;
+    })().finally(() => {
+      mfSyncMeta.inFlightLoans = null;
+    });
+    mfSyncMeta.inFlightLoans = run;
+    return run;
   },
 
   // On-demand fetch of CLOSED loans from Supabase (ONLY called when user explicitly opens the Close tab)
@@ -1696,22 +1743,6 @@ export const microFinanceService = {
         const mapped = mappedAll.filter(l => !isLegacyDemoLoan(l));
         saveClosedLoansLocalRaw(mapped);
         return mapped;
-      }
-
-      const { data: fallbackRow } = await supabase
-        .from('daily_data')
-        .select('data')
-        .eq('id', 'MF_CLOSED_LOANS_ARCHIVE')
-        .maybeSingle();
-
-      if (fallbackRow?.data?.loans && Array.isArray(fallbackRow.data.loans)) {
-        const remoteClosed = fallbackRow.data.loans as MFLoanRecord[];
-        const map = new Map<string, MFLoanRecord>();
-        localClosed.forEach(l => map.set(l.id, l));
-        remoteClosed.forEach(l => map.set(l.id, l));
-        const merged = Array.from(map.values());
-        saveClosedLoansLocalRaw(merged);
-        return merged;
       }
     } catch (e) {
       console.warn('Failed to fetch closed loans from Supabase, using local archive:', e);
@@ -2052,21 +2083,12 @@ export const microFinanceService = {
       microFinanceService.saveMembers(members);
     }
 
-    // Batch upsert all created loans to Supabase (with daily_data fallback)
+    // Batch upsert all created loans exclusively to dedicated mf_loans table
     try {
       const rows = created.map(l => mapLoanToRow(l));
       const { error } = await supabase.from('mf_loans').upsert(rows, { onConflict: 'id' });
       if (error) {
-        await Promise.all([
-          supabase.from('daily_data').upsert({
-            id: 'MF_ACTIVE_LOANS_STORE',
-            data: { loans: updatedActive, updatedAt: Date.now() }
-          }),
-          supabase.from('daily_data').upsert({
-            id: 'MF_CLOSED_LOANS_ARCHIVE',
-            data: { loans: getClosedLoansLocalRaw(), updatedAt: Date.now() }
-          })
-        ]);
+        console.warn('Supabase bulk mf_loans upsert warning:', error.message);
       }
     } catch (e) {
       console.warn('Supabase bulk loan sync skipped:', e);
@@ -2425,8 +2447,8 @@ export const microFinanceService = {
     return localSettings;
   },
 
-  // Hydrate ALL Micro-Finance entities from Supabase (and seed local items if Supabase tables are empty)
-  fetchAllFromSupabase: async (): Promise<{
+  // Hydrate ALL Micro-Finance entities from Supabase (cached & deduplicated to minimize Supabase egress)
+  fetchAllFromSupabase: async (options?: { force?: boolean }): Promise<{
     centers: MFCenter[];
     groups: MFSamuhGroup[];
     members: MFMember[];
@@ -2436,6 +2458,28 @@ export const microFinanceService = {
     signatureSheets: MFSignatureSheet[];
     settings: MFSettings;
   }> => {
+    const getLocalSnapshot = () => ({
+      centers: microFinanceService.getCenters(),
+      groups: microFinanceService.getGroups(),
+      members: microFinanceService.getMembers(),
+      savings: microFinanceService.getSavings(),
+      loans: microFinanceService.getLoans(),
+      sheets: microFinanceService.getSheets(),
+      signatureSheets: microFinanceService.getSignatureSheets(),
+      settings: microFinanceService.getSettings()
+    });
+
+    if (!supabase) {
+      return getLocalSnapshot();
+    }
+
+    if (!options?.force) {
+      if (mfSyncMeta.inFlightAll) return mfSyncMeta.inFlightAll;
+      if (mfSyncMeta.allFetchedAt > 0 && Date.now() - mfSyncMeta.allFetchedAt < MF_ALL_FETCH_TTL_MS) {
+        return getLocalSnapshot();
+      }
+    }
+
     const localCenters = microFinanceService.getCenters();
     const localGroups = microFinanceService.getGroups();
     const localMembers = microFinanceService.getMembers();
@@ -2444,123 +2488,119 @@ export const microFinanceService = {
     const localSigSheets = microFinanceService.getSignatureSheets();
     const localSettings = microFinanceService.getSettings();
 
-    if (!supabase) {
-      return {
-        centers: localCenters,
-        groups: localGroups,
-        members: localMembers,
-        savings: localSavings,
-        loans: microFinanceService.getLoans(),
-        sheets: localSheets,
-        signatureSheets: localSigSheets,
-        settings: localSettings
-      };
-    }
+    const run = (async () => {
+      try {
+        const [
+          cRes,
+          gRes,
+          mRes,
+          sRes,
+          shRes,
+          sigRes,
+          depRes,
+          setRes,
+          loans
+        ] = await Promise.all([
+          fetchAllRowsPaginated('mf_centers'),
+          fetchAllRowsPaginated('mf_groups'),
+          fetchAllRowsPaginated('mf_members'),
+          fetchAllRowsPaginated('mf_savings'),
+          fetchAllRowsPaginated('mf_collection_sheets'),
+          fetchAllRowsPaginated('mf_signature_sheets'),
+          fetchAllRowsPaginated('mf_deposit_sheets'),
+          supabase.from('mf_settings').select('data').eq('id', 'mf_general_settings').maybeSingle(),
+          microFinanceService.fetchActiveLoansFromSupabase({ force: options?.force })
+        ]);
 
-    try {
-      const [
-        cRes,
-        gRes,
-        mRes,
-        sRes,
-        shRes,
-        sigRes,
-        depRes,
-        setRes,
-        loans
-      ] = await Promise.all([
-        fetchAllRowsPaginated('mf_centers'),
-        fetchAllRowsPaginated('mf_groups'),
-        fetchAllRowsPaginated('mf_members'),
-        fetchAllRowsPaginated('mf_savings'),
-        fetchAllRowsPaginated('mf_collection_sheets'),
-        fetchAllRowsPaginated('mf_signature_sheets'),
-        fetchAllRowsPaginated('mf_deposit_sheets'),
-        supabase.from('mf_settings').select('data').eq('id', 'mf_general_settings').maybeSingle(),
-        microFinanceService.fetchActiveLoansFromSupabase()
-      ]);
-
-      let centers = localCenters;
-      if (!cRes.error && Array.isArray(cRes.data)) {
-        const mapped = cRes.data.map(mapRowToCenter);
-        const demoIds = mapped.filter(isLegacyDemoCenter).map(c => c.id);
-        if (demoIds.length > 0) void bgPurgeDemoIds('mf_centers', demoIds);
-        centers = mapped.filter(c => !isLegacyDemoCenter(c));
-        safeSetLocalStorage(STORAGE_KEYS.CENTERS, centers);
-      }
-
-      let groups = localGroups;
-      if (!gRes.error && Array.isArray(gRes.data)) {
-        const mapped = gRes.data.map(mapRowToGroup);
-        const demoIds = mapped.filter(isLegacyDemoGroup).map(g => g.id);
-        if (demoIds.length > 0) void bgPurgeDemoIds('mf_groups', demoIds);
-        groups = mapped.filter(g => !isLegacyDemoGroup(g));
-        safeSetLocalStorage(STORAGE_KEYS.GROUPS, groups);
-      }
-
-      let members = localMembers;
-      if (!mRes.error && Array.isArray(mRes.data)) {
-        const mapped = mRes.data.map(mapRowToMember);
-        const demoIds = mapped.filter(isLegacyDemoMember).map(m => m.id);
-        if (demoIds.length > 0) void bgPurgeDemoIds('mf_members', demoIds);
-        members = mapped.filter(m => !isLegacyDemoMember(m));
-        safeSetLocalStorage(STORAGE_KEYS.MEMBERS, members);
-      }
-
-      let savings = localSavings;
-      if (!sRes.error && Array.isArray(sRes.data)) {
-        const mapped = sRes.data.map(mapRowToSaving);
-        const demoIds = mapped.filter(isLegacyDemoSaving).map(s => s.id);
-        if (demoIds.length > 0) void bgPurgeDemoIds('mf_savings', demoIds);
-        savings = mapped.filter(s => !isLegacyDemoSaving(s));
-        safeSetLocalStorage(STORAGE_KEYS.SAVINGS, savings);
-      }
-
-      // Sync mf_collection_sheets directly from Supabase (authoritative, no auto-default seeding)
-      let sheets = localSheets;
-      if (!shRes.error && Array.isArray(shRes.data)) {
-        sheets = shRes.data.map(mapRowToSheet);
-        safeSetLocalStorage(STORAGE_KEYS.SHEETS, sheets);
-      }
-
-      // Sync mf_signature_sheets directly from Supabase (authoritative, no auto-default seeding)
-      let signatureSheets = localSigSheets;
-      if (!sigRes.error && Array.isArray(sigRes.data)) {
-        signatureSheets = sigRes.data.map(mapRowToSigSheet);
-        safeSetLocalStorage(STORAGE_KEYS.SIGNATURE_SHEETS, signatureSheets);
-      }
-
-      // Sync mf_deposit_sheets with Supabase (merge & push any unsynced local sheets)
-      if (!depRes.error && Array.isArray(depRes.data)) {
-        const remoteDepositSheets = depRes.data.map(mapRowToDepositSheet);
-        const remoteDepIds = new Set(remoteDepositSheets.map(s => s.id));
-        const localDepositSheets = microFinanceService.getDepositSheets();
-        const unsyncedDepositSheets = localDepositSheets.filter(s => s.id && !remoteDepIds.has(s.id));
-        if (unsyncedDepositSheets.length > 0) {
-          void bgUpsert('mf_deposit_sheets', unsyncedDepositSheets.map(mapDepositSheetToRow));
+        let centers = localCenters;
+        if (!cRes.error && Array.isArray(cRes.data)) {
+          const mapped = cRes.data.map(mapRowToCenter);
+          const demoIds = mapped.filter(isLegacyDemoCenter).map(c => c.id);
+          if (demoIds.length > 0) void bgPurgeDemoIds('mf_centers', demoIds);
+          centers = mapped.filter(c => !isLegacyDemoCenter(c));
+          safeSetLocalStorage(STORAGE_KEYS.CENTERS, centers);
         }
-        safeSetLocalStorage(STORAGE_KEYS.DEPOSIT_SHEETS, [...unsyncedDepositSheets, ...remoteDepositSheets]);
-      }
 
-      let settings = localSettings;
-      if (!setRes.error && setRes.data?.data) {
-        settings = { ...DEFAULT_SETTINGS, ...(setRes.data.data as Partial<MFSettings>) };
-        safeSetLocalStorage(STORAGE_KEYS.SETTINGS, settings);
-      }
+        let groups = localGroups;
+        if (!gRes.error && Array.isArray(gRes.data)) {
+          const mapped = gRes.data.map(mapRowToGroup);
+          const demoIds = mapped.filter(isLegacyDemoGroup).map(g => g.id);
+          if (demoIds.length > 0) void bgPurgeDemoIds('mf_groups', demoIds);
+          groups = mapped.filter(g => !isLegacyDemoGroup(g));
+          safeSetLocalStorage(STORAGE_KEYS.GROUPS, groups);
+        }
 
-      return { centers, groups, members, savings, loans, sheets, signatureSheets, settings };
-    } catch (err) {
-      console.warn('Supabase MF fetchAll failed, using local cache:', err);
-      return {
-        centers: localCenters,
-        groups: localGroups,
-        members: localMembers,
-        savings: localSavings,
-        loans: microFinanceService.getLoans(),
-        sheets: localSheets,
-        signatureSheets: localSigSheets,
-        settings: localSettings
-      };
-    }
+        let members = localMembers;
+        if (!mRes.error && Array.isArray(mRes.data)) {
+          const mapped = mRes.data.map(mapRowToMember);
+          const demoIds = mapped.filter(isLegacyDemoMember).map(m => m.id);
+          if (demoIds.length > 0) void bgPurgeDemoIds('mf_members', demoIds);
+          members = mapped.filter(m => !isLegacyDemoMember(m));
+          safeSetLocalStorage(STORAGE_KEYS.MEMBERS, members);
+        }
+
+        let savings = localSavings;
+        if (!sRes.error && Array.isArray(sRes.data)) {
+          const mapped = sRes.data.map(mapRowToSaving);
+          const demoIds = mapped.filter(isLegacyDemoSaving).map(s => s.id);
+          if (demoIds.length > 0) void bgPurgeDemoIds('mf_savings', demoIds);
+          savings = mapped.filter(s => !isLegacyDemoSaving(s));
+          safeSetLocalStorage(STORAGE_KEYS.SAVINGS, savings);
+          mfSyncMeta.savingsFetchedAt = Date.now();
+        }
+
+        // Sync mf_collection_sheets directly from Supabase (authoritative, no auto-default seeding)
+        let sheets = localSheets;
+        if (!shRes.error && Array.isArray(shRes.data)) {
+          sheets = shRes.data.map(mapRowToSheet);
+          safeSetLocalStorage(STORAGE_KEYS.SHEETS, sheets);
+        }
+
+        // Sync mf_signature_sheets directly from Supabase (authoritative, no auto-default seeding)
+        let signatureSheets = localSigSheets;
+        if (!sigRes.error && Array.isArray(sigRes.data)) {
+          signatureSheets = sigRes.data.map(mapRowToSigSheet);
+          safeSetLocalStorage(STORAGE_KEYS.SIGNATURE_SHEETS, signatureSheets);
+        }
+
+        // Sync mf_deposit_sheets with Supabase (merge & push any unsynced local sheets)
+        if (!depRes.error && Array.isArray(depRes.data)) {
+          const remoteDepositSheets = depRes.data.map(mapRowToDepositSheet);
+          const remoteDepIds = new Set(remoteDepositSheets.map(s => s.id));
+          const localDepositSheets = microFinanceService.getDepositSheets();
+          const unsyncedDepositSheets = localDepositSheets.filter(s => s.id && !remoteDepIds.has(s.id));
+          if (unsyncedDepositSheets.length > 0) {
+            void bgUpsert('mf_deposit_sheets', unsyncedDepositSheets.map(mapDepositSheetToRow));
+          }
+          safeSetLocalStorage(STORAGE_KEYS.DEPOSIT_SHEETS, [...unsyncedDepositSheets, ...remoteDepositSheets]);
+        }
+
+        let settings = localSettings;
+        if (!setRes.error && setRes.data?.data) {
+          settings = { ...DEFAULT_SETTINGS, ...(setRes.data.data as Partial<MFSettings>) };
+          safeSetLocalStorage(STORAGE_KEYS.SETTINGS, settings);
+        }
+
+        mfSyncMeta.allFetchedAt = Date.now();
+        return { centers, groups, members, savings, loans, sheets, signatureSheets, settings };
+      } catch (err) {
+        console.warn('Supabase MF fetchAll failed, using local cache:', err);
+        return {
+          centers: localCenters,
+          groups: localGroups,
+          members: localMembers,
+          savings: localSavings,
+          loans: microFinanceService.getLoans(),
+          sheets: localSheets,
+          signatureSheets: localSigSheets,
+          settings: localSettings
+        };
+      }
+    })().finally(() => {
+      mfSyncMeta.inFlightAll = null;
+    });
+
+    mfSyncMeta.inFlightAll = run;
+    return run;
   }
 };

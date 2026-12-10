@@ -282,230 +282,169 @@ function enqueueLoanMutation<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 async function fetchSavingProductsInternal(): Promise<SavingProduct[]> {
-  // Load settings backup container too so Nepali names/MF/FD flags always merge cleanly
-  const settingsMap = new Map<string, Partial<SavingProduct>>();
-  let settingsArray: SavingProduct[] = [];
-  try {
-    const { data: settingsRow } = await supabase
-      .from('settings')
-      .select('data')
-      .eq('id', 'saccos_saving_products')
-      .maybeSingle();
-    if (Array.isArray(settingsRow?.data)) {
-      settingsArray = (settingsRow.data as SavingProduct[]).map(normalizeSavingProduct);
-      settingsArray.forEach(sp => {
-        if (sp?.id) settingsMap.set(sp.id, sp);
-      });
-    }
-  } catch {
-    // ignore
-  }
-
   const localSaved = getLocal<SavingProduct[]>(SAVING_STORAGE_KEY, []).map(normalizeSavingProduct);
   const localMap = new Map<string, Partial<SavingProduct>>();
   localSaved.forEach(lp => {
     if (lp?.id) localMap.set(lp.id, lp);
   });
 
-  // 1. Try dedicated table first
+  // Read exclusively from dedicated saving_products table
   try {
     const { data, error } = await supabase
       .from('saving_products')
       .select('*')
       .order('created_at', { ascending: false });
 
-    if (!error && Array.isArray(data) && data.length > 0) {
-      const mapped: SavingProduct[] = (data as SupabaseSavingRecord[]).map(item => {
-        const settingsMeta = settingsMap.get(item.id);
-        const localMeta = localMap.get(item.id);
-        const itemUpdatedMs = toMillis(item.updated_at ?? item.updatedAt);
-        const settingsUpdatedMs = toMillis(settingsMeta?.updatedAt);
-        const localUpdatedMs = toMillis(localMeta?.updatedAt);
+    if (!error && Array.isArray(data)) {
+      if (data.length > 0) {
+        const mapped: SavingProduct[] = (data as SupabaseSavingRecord[]).map(item => {
+          const localMeta = localMap.get(item.id) || {};
+          const itemUpdatedMs = toMillis(item.updated_at ?? item.updatedAt);
+          const localUpdatedMs = toMillis(localMeta?.updatedAt);
+          const metaIsStrictlyNewer = localUpdatedMs > itemUpdatedMs + 1000;
 
-        const bestMeta = settingsUpdatedMs >= localUpdatedMs ? (settingsMeta || localMeta || {}) : (localMeta || settingsMeta || {});
-        const metaIsStrictlyNewer = Math.max(settingsUpdatedMs, localUpdatedMs) > itemUpdatedMs + 1000;
+          const hasDedicatedMf = item.show_in_mf !== undefined && item.show_in_mf !== null;
+          const hasDedicatedFd = item.show_in_fd !== undefined && item.show_in_fd !== null;
 
-        const hasDedicatedMf = item.show_in_mf !== undefined && item.show_in_mf !== null;
-        const hasDedicatedFd = item.show_in_fd !== undefined && item.show_in_fd !== null;
+          const showInMicrofinance = hasDedicatedMf && !metaIsStrictlyNewer
+            ? Boolean(item.show_in_mf)
+            : Boolean(
+                item.showInMicrofinance ??
+                localMeta.showInMicrofinance ??
+                (hasDedicatedMf ? item.show_in_mf : undefined) ??
+                item.show_in_mf_fd ??
+                localMeta.showInMicrofinanceAndFD
+              );
 
-        const showInMicrofinance = hasDedicatedMf && !metaIsStrictlyNewer
-          ? Boolean(item.show_in_mf)
-          : Boolean(
-              item.showInMicrofinance ??
-              bestMeta.showInMicrofinance ??
-              (hasDedicatedMf ? item.show_in_mf : undefined) ??
-              item.show_in_mf_fd ??
-              bestMeta.showInMicrofinanceAndFD
-            );
+          const showInFD = hasDedicatedFd && !metaIsStrictlyNewer
+            ? Boolean(item.show_in_fd)
+            : Boolean(
+                item.showInFD ??
+                localMeta.showInFD ??
+                (hasDedicatedFd ? item.show_in_fd : undefined) ??
+                item.show_in_mf_fd ??
+                localMeta.showInMicrofinanceAndFD
+              );
 
-        const showInFD = hasDedicatedFd && !metaIsStrictlyNewer
-          ? Boolean(item.show_in_fd)
-          : Boolean(
-              item.showInFD ??
-              bestMeta.showInFD ??
-              (hasDedicatedFd ? item.show_in_fd : undefined) ??
-              item.show_in_mf_fd ??
-              bestMeta.showInMicrofinanceAndFD
-            );
-
-        return normalizeSavingProduct({
-          id: item.id,
-          name: item.name,
-          nameNp: item.name_np || item.nameNp || bestMeta.nameNp || '',
-          interestRate: Number(item.interest_rate ?? item.interestRate ?? 0),
-          capitalization: item.capitalization || 'Quarterly',
-          minimumBalance: item.minimum_balance !== undefined ? Number(item.minimum_balance) : item.minimumBalance,
-          description: item.description || '',
-          status: item.status || 'Active',
-          showInMicrofinance,
-          showInFD,
-          showInMicrofinanceAndFD: showInMicrofinance || showInFD,
-          createdAt: item.created_at || item.createdAt || Date.now(),
-          updatedAt: item.updated_at || item.updatedAt || Date.now(),
-          createdBy: item.created_by || item.createdBy
+          return normalizeSavingProduct({
+            id: item.id,
+            name: item.name,
+            nameNp: item.name_np || item.nameNp || localMeta.nameNp || '',
+            interestRate: Number(item.interest_rate ?? item.interestRate ?? 0),
+            capitalization: item.capitalization || 'Quarterly',
+            minimumBalance: item.minimum_balance !== undefined ? Number(item.minimum_balance) : item.minimumBalance,
+            description: item.description || '',
+            status: item.status || 'Active',
+            showInMicrofinance,
+            showInFD,
+            showInMicrofinanceAndFD: showInMicrofinance || showInFD,
+            createdAt: item.created_at || item.createdAt || Date.now(),
+            updatedAt: item.updated_at || item.updatedAt || Date.now(),
+            createdBy: item.created_by || item.createdBy
+          });
         });
-      });
-      cachedSavingProducts = mapped;
-      setLocal(SAVING_STORAGE_KEY, mapped);
-      return mapped;
+        cachedSavingProducts = mapped;
+        setLocal(SAVING_STORAGE_KEY, mapped);
+        return mapped;
+      }
+
+      // Table is empty: seed default saving products directly into saving_products table
+      const seeded = DEFAULT_SAVING_PRODUCTS.map(normalizeSavingProduct);
+      cachedSavingProducts = seeded;
+      setLocal(SAVING_STORAGE_KEY, seeded);
+      const nowIso = new Date().toISOString();
+      Promise.allSettled(seeded.map(sp => upsertSavingProductRow(sp, nowIso))).catch(() => {});
+      return seeded;
     }
   } catch (e) {
-    console.debug('Direct saving_products table not available, falling back:', e);
+    console.debug('Direct saving_products table unavailable, using local cache:', e);
   }
 
-  // 2. Try settings table container
-  if (settingsArray.length > 0) {
-    cachedSavingProducts = settingsArray;
-    setLocal(SAVING_STORAGE_KEY, settingsArray);
-    return settingsArray;
-  }
-
-  // 3. Fallback to localStorage or seed defaults
   if (localSaved && localSaved.length > 0) {
     cachedSavingProducts = localSaved;
     return localSaved;
   }
 
-  // Seed defaults
   const seeded = DEFAULT_SAVING_PRODUCTS.map(normalizeSavingProduct);
   cachedSavingProducts = seeded;
   setLocal(SAVING_STORAGE_KEY, seeded);
-  supabase
-    .from('settings')
-    .upsert({
-      id: 'saccos_saving_products',
-      data: seeded,
-      updated_at: new Date().toISOString()
-    })
-    .then(() => {}, () => {});
-
   return seeded;
 }
 
 async function fetchLoanProductsInternal(): Promise<LoanProduct[]> {
-  const settingsMap = new Map<string, Partial<LoanProduct>>();
-  let settingsArray: LoanProduct[] = [];
-  try {
-    const { data: settingsRow } = await supabase
-      .from('settings')
-      .select('data')
-      .eq('id', 'saccos_loan_products')
-      .maybeSingle();
-    if (Array.isArray(settingsRow?.data)) {
-      settingsArray = (settingsRow.data as LoanProduct[]).map(normalizeLoanProduct);
-      settingsArray.forEach(lp => {
-        if (lp?.id) settingsMap.set(lp.id, lp);
-      });
-    }
-  } catch {
-    // ignore
-  }
-
   const localSaved = getLocal<LoanProduct[]>(LOAN_STORAGE_KEY, []).map(normalizeLoanProduct);
   const localMap = new Map<string, Partial<LoanProduct>>();
   localSaved.forEach(lp => {
     if (lp?.id) localMap.set(lp.id, lp);
   });
 
-  // 1. Try dedicated table first
+  // Read exclusively from dedicated loan_products table
   try {
     const { data, error } = await supabase
       .from('loan_products')
       .select('*')
       .order('created_at', { ascending: false });
 
-    if (!error && Array.isArray(data) && data.length > 0) {
-      const mapped: LoanProduct[] = (data as SupabaseLoanRecord[]).map(item => {
-        const settingsMeta = settingsMap.get(item.id);
-        const localMeta = localMap.get(item.id);
-        const itemUpdatedMs = toMillis(item.updated_at ?? item.updatedAt);
-        const settingsUpdatedMs = toMillis(settingsMeta?.updatedAt);
-        const localUpdatedMs = toMillis(localMeta?.updatedAt);
+    if (!error && Array.isArray(data)) {
+      if (data.length > 0) {
+        const mapped: LoanProduct[] = (data as SupabaseLoanRecord[]).map(item => {
+          const localMeta = localMap.get(item.id) || {};
+          const itemUpdatedMs = toMillis(item.updated_at ?? item.updatedAt);
+          const localUpdatedMs = toMillis(localMeta?.updatedAt);
+          const metaIsStrictlyNewer = localUpdatedMs > itemUpdatedMs + 1000;
+          const hasDedicatedMf = item.show_in_mf !== undefined && item.show_in_mf !== null;
 
-        const bestMeta = settingsUpdatedMs >= localUpdatedMs ? (settingsMeta || localMeta || {}) : (localMeta || settingsMeta || {});
-        const metaIsStrictlyNewer = Math.max(settingsUpdatedMs, localUpdatedMs) > itemUpdatedMs + 1000;
-        const hasDedicatedMf = item.show_in_mf !== undefined && item.show_in_mf !== null;
+          const showInMicrofinance = hasDedicatedMf && !metaIsStrictlyNewer
+            ? Boolean(item.show_in_mf)
+            : Boolean(
+                item.showInMicrofinance ??
+                localMeta.showInMicrofinance ??
+                (hasDedicatedMf ? item.show_in_mf : undefined) ??
+                item.show_in_mf_fd ??
+                localMeta.showInMicrofinanceAndFD
+              );
 
-        const showInMicrofinance = hasDedicatedMf && !metaIsStrictlyNewer
-          ? Boolean(item.show_in_mf)
-          : Boolean(
-              item.showInMicrofinance ??
-              bestMeta.showInMicrofinance ??
-              (hasDedicatedMf ? item.show_in_mf : undefined) ??
-              item.show_in_mf_fd ??
-              bestMeta.showInMicrofinanceAndFD
-            );
-
-        return normalizeLoanProduct({
-          id: item.id,
-          name: item.name,
-          nameNp: item.name_np || item.nameNp || bestMeta.nameNp || '',
-          interestRate: Number(item.interest_rate ?? item.interestRate ?? 0),
-          installment: item.installment || 'Monthly',
-          maxTenureMonths: item.max_tenure_months !== undefined ? Number(item.max_tenure_months) : item.maxTenureMonths,
-          description: item.description || '',
-          status: item.status || 'Active',
-          showInMicrofinance,
-          showInMicrofinanceAndFD: showInMicrofinance,
-          createdAt: item.created_at || item.createdAt || Date.now(),
-          updatedAt: item.updated_at || item.updatedAt || Date.now(),
-          createdBy: item.created_by || item.createdBy
+          return normalizeLoanProduct({
+            id: item.id,
+            name: item.name,
+            nameNp: item.name_np || item.nameNp || localMeta.nameNp || '',
+            interestRate: Number(item.interest_rate ?? item.interestRate ?? 0),
+            installment: item.installment || 'Monthly',
+            maxTenureMonths: item.max_tenure_months !== undefined ? Number(item.max_tenure_months) : item.maxTenureMonths,
+            description: item.description || '',
+            status: item.status || 'Active',
+            showInMicrofinance,
+            showInMicrofinanceAndFD: showInMicrofinance,
+            createdAt: item.created_at || item.createdAt || Date.now(),
+            updatedAt: item.updated_at || item.updatedAt || Date.now(),
+            createdBy: item.created_by || item.createdBy
+          });
         });
-      });
-      cachedLoanProducts = mapped;
-      setLocal(LOAN_STORAGE_KEY, mapped);
-      return mapped;
+        cachedLoanProducts = mapped;
+        setLocal(LOAN_STORAGE_KEY, mapped);
+        return mapped;
+      }
+
+      // Table is empty: seed default loan products directly into loan_products table
+      const seeded = DEFAULT_LOAN_PRODUCTS.map(normalizeLoanProduct);
+      cachedLoanProducts = seeded;
+      setLocal(LOAN_STORAGE_KEY, seeded);
+      const nowIso = new Date().toISOString();
+      Promise.allSettled(seeded.map(lp => upsertLoanProductRow(lp, nowIso))).catch(() => {});
+      return seeded;
     }
   } catch (e) {
-    console.debug('Direct loan_products table not available, falling back:', e);
+    console.debug('Direct loan_products table unavailable, using local cache:', e);
   }
 
-  // 2. Try settings table container
-  if (settingsArray.length > 0) {
-    cachedLoanProducts = settingsArray;
-    setLocal(LOAN_STORAGE_KEY, settingsArray);
-    return settingsArray;
-  }
-
-  // 3. Fallback to localStorage or seed defaults
   if (localSaved && localSaved.length > 0) {
     cachedLoanProducts = localSaved;
     return localSaved;
   }
 
-  // Seed defaults
   const seeded = DEFAULT_LOAN_PRODUCTS.map(normalizeLoanProduct);
   cachedLoanProducts = seeded;
   setLocal(LOAN_STORAGE_KEY, seeded);
-  supabase
-    .from('settings')
-    .upsert({
-      id: 'saccos_loan_products',
-      data: seeded,
-      updated_at: new Date().toISOString()
-    })
-    .then(() => {}, () => {});
-
   return seeded;
 }
 
@@ -664,22 +603,11 @@ export const productService = {
       cachedSavingProducts = updated;
       setLocal(SAVING_STORAGE_KEY, updated);
 
-      // 2. Save to dedicated Supabase table if available
+      // 2. Save exclusively to dedicated Supabase table
       try {
         await upsertSavingProductRow(payload, nowIso);
       } catch (e) {
         console.warn('Dedicated saving_products table upsert notice:', e);
-      }
-
-      // 3. Dual-save to settings container in Supabase for cloud resilience
-      try {
-        await supabase.from('settings').upsert({
-          id: 'saccos_saving_products',
-          data: updated,
-          updated_at: nowIso
-        });
-      } catch (e) {
-        console.warn('Settings saving products sync notice:', e);
       }
 
       // Notify other components after persistence finishes
@@ -703,22 +631,11 @@ export const productService = {
       cachedSavingProducts = updated;
       setLocal(SAVING_STORAGE_KEY, updated);
 
-      // 2. Delete from Supabase dedicated table
+      // 2. Delete exclusively from Supabase dedicated table
       try {
         await supabase.from('saving_products').delete().eq('id', id);
       } catch (e) {
         console.warn('Dedicated saving_products table delete notice:', e);
-      }
-
-      // 3. Update Supabase settings container
-      try {
-        await supabase.from('settings').upsert({
-          id: 'saccos_saving_products',
-          data: updated,
-          updated_at: new Date().toISOString()
-        });
-      } catch (e) {
-        console.warn('Settings saving products delete sync notice:', e);
       }
 
       // Notify other components
@@ -771,22 +688,11 @@ export const productService = {
       cachedLoanProducts = updated;
       setLocal(LOAN_STORAGE_KEY, updated);
 
-      // 2. Save to dedicated Supabase table if available
+      // 2. Save exclusively to dedicated Supabase table
       try {
         await upsertLoanProductRow(payload, nowIso);
       } catch (e) {
         console.warn('Dedicated loan_products table upsert notice:', e);
-      }
-
-      // 3. Dual-save to settings container in Supabase
-      try {
-        await supabase.from('settings').upsert({
-          id: 'saccos_loan_products',
-          data: updated,
-          updated_at: nowIso
-        });
-      } catch (e) {
-        console.warn('Settings loan products sync notice:', e);
       }
 
       // Notify other components
@@ -810,22 +716,11 @@ export const productService = {
       cachedLoanProducts = updated;
       setLocal(LOAN_STORAGE_KEY, updated);
 
-      // 2. Delete from Supabase dedicated table
+      // 2. Delete exclusively from Supabase dedicated table
       try {
         await supabase.from('loan_products').delete().eq('id', id);
       } catch (e) {
         console.warn('Dedicated loan_products table delete notice:', e);
-      }
-
-      // 3. Update Supabase settings container
-      try {
-        await supabase.from('settings').upsert({
-          id: 'saccos_loan_products',
-          data: updated,
-          updated_at: new Date().toISOString()
-        });
-      } catch (e) {
-        console.warn('Settings loan products delete sync notice:', e);
       }
 
       // Notify other components
@@ -838,5 +733,31 @@ export const productService = {
 
       return updated;
     });
+  },
+
+  async migrateLegacySavingProducts(items: SavingProduct[]): Promise<number> {
+    if (!Array.isArray(items) || items.length === 0) return 0;
+    const nowIso = new Date().toISOString();
+    let count = 0;
+    for (const raw of items) {
+      if (!raw?.id) continue;
+      await upsertSavingProductRow(normalizeSavingProduct(raw), nowIso);
+      count++;
+    }
+    cachedSavingProducts = null;
+    return count;
+  },
+
+  async migrateLegacyLoanProducts(items: LoanProduct[]): Promise<number> {
+    if (!Array.isArray(items) || items.length === 0) return 0;
+    const nowIso = new Date().toISOString();
+    let count = 0;
+    for (const raw of items) {
+      if (!raw?.id) continue;
+      await upsertLoanProductRow(normalizeLoanProduct(raw), nowIso);
+      count++;
+    }
+    cachedLoanProducts = null;
+    return count;
   }
 };

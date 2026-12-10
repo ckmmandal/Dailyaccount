@@ -7,7 +7,7 @@ import {
   RotateCcw,
   Download, Upload, CheckCircle2,
   Home, Database, RefreshCw, Calendar,
-  Layers
+  Layers, Lock
 } from 'lucide-react';
 import NepaliDate from 'nepali-date-converter';
 import { ConfirmationModal } from './ConfirmationModal';
@@ -20,6 +20,7 @@ import AdminDashboard from './AdminDashboard';
 import RolePermissionManagement from './RolePermissionManagement';
 import { HolidayManagement } from './HolidayManagement';
 import ProductManagement from './ProductManagement';
+import FiscalYearManagement from './FiscalYearManagement';
 import { storageService } from '../services/storageService';
 import { Branch, Role } from '../types';
 import { NepaliDatePicker } from './NepaliDatePicker';
@@ -27,7 +28,7 @@ import { isDayEndedForBranch, getDayEndedBlockMessage, useDayEndLock } from '../
 import { DayEndFieldset } from './DayEndFieldset';
 import { getTodayBsDateStr, toNormalizedBsDateStr } from '../utils/backDateControl';
 
-type AdminTab = 'home' | 'branches' | 'products' | 'saving-products' | 'loan-products' | 'holiday' | 'users' | 'roles' | 'intelligence' | 'settings' | 'backup' | 'reset' | 'logs';
+type AdminTab = 'home' | 'branches' | 'products' | 'saving-products' | 'loan-products' | 'holiday' | 'users' | 'roles' | 'intelligence' | 'settings' | 'fiscal-year' | 'backup' | 'reset' | 'logs';
 
 const AdminCenter: React.FC = () => {
   const location = useLocation();
@@ -40,7 +41,7 @@ const AdminCenter: React.FC = () => {
       const sub = parts[1].toLowerCase() as AdminTab;
       const validTabs: AdminTab[] = [
         'home', 'branches', 'products', 'saving-products', 'loan-products',
-        'holiday', 'users', 'roles', 'intelligence', 'settings', 'backup', 'reset', 'logs'
+        'holiday', 'users', 'roles', 'intelligence', 'settings', 'fiscal-year', 'backup', 'reset', 'logs'
       ];
       if (validTabs.includes(sub)) {
         return sub;
@@ -124,6 +125,7 @@ const AdminCenter: React.FC = () => {
     { id: 'roles', label: 'Roles', icon: <Key size={14} /> },
     { id: 'intelligence', label: 'Intelligence', icon: <Combine size={14} /> },
     { id: 'settings', label: 'Settings', icon: <SettingsIcon size={14} /> },
+    { id: 'fiscal-year', label: 'Fiscal Year', icon: <Lock size={14} /> },
     { id: 'backup', label: 'Backup', icon: <Download size={14} /> },
     { id: 'reset', label: 'Reset', icon: <RotateCcw size={14} /> },
     { id: 'logs', label: 'Logs', icon: <Activity size={14} /> },
@@ -133,10 +135,96 @@ const AdminCenter: React.FC = () => {
   const [restoring, setRestoring] = useState(false);
   const [restoreStatus, setRestoreStatus] = useState('');
   const [resetModuleLoading, setResetModuleLoading] = useState<string | null>(null);
+  const [cleaningDumps, setCleaningDumps] = useState(false);
+  const [dumpCleanupSummary, setDumpCleanupSummary] = useState<{
+    migrated: Record<string, number>;
+    deletedDailyDataKeys: string[];
+    deletedSettingsKeys: string[];
+    errors: string[];
+  } | null>(null);
 
   const showFeedback = (type: 'success' | 'error', message: string) => {
     setActionFeedback({ type, message });
     setTimeout(() => setActionFeedback(prev => (prev?.message === message ? null : prev)), 5000);
+  };
+
+  // Safe one-time automatic migration & cleanup of legacy duplicate JSON dumps in Supabase for Admin sessions
+  useEffect(() => {
+    const isAdminUser = Boolean(
+      user && (user.role?.toLowerCase().includes('admin') || user.roleId === 'role_admin' || user.username === 'admin')
+    );
+    if (!isAdminUser) return;
+    try {
+      if (localStorage.getItem('ZEN_SUPABASE_DUMPS_CLEANED_V3') === 'done') return;
+    } catch {
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await storageService.cleanupRedundantSupabaseDumps();
+        if (cancelled) return;
+        if (res.errors.length === 0) {
+          try {
+            localStorage.setItem('ZEN_SUPABASE_DUMPS_CLEANED_V3', 'done');
+          } catch {
+            // ignore storage errors
+          }
+          const totalRemoved = res.deletedDailyDataKeys.length + res.deletedSettingsKeys.length;
+          const totalMigrated = Object.values(res.migrated).reduce((s, n) => s + n, 0);
+          if (totalRemoved > 0 || totalMigrated > 0) {
+            setDumpCleanupSummary(res);
+          }
+        }
+      } catch (err) {
+        console.warn('Background Supabase dump cleanup skipped:', err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
+
+  const executeSupabaseDumpCleanup = async () => {
+    try {
+      setCleaningDumps(true);
+      const res = await storageService.cleanupRedundantSupabaseDumps();
+      setDumpCleanupSummary(res);
+      const totalDeleted = res.deletedDailyDataKeys.length + res.deletedSettingsKeys.length;
+      const totalMigrated = Object.values(res.migrated).reduce((s, n) => s + n, 0);
+      if (res.errors.length === 0) {
+        try {
+          localStorage.setItem('ZEN_SUPABASE_DUMPS_CLEANED_V3', 'done');
+        } catch {
+          // ignore
+        }
+      }
+      if (res.errors.length > 0) {
+        showFeedback('error', `Cleanup finished with ${res.errors.length} warning(s). Removed ${totalDeleted} duplicate dump row(s).`);
+      } else if (totalDeleted === 0 && totalMigrated === 0) {
+        showFeedback('success', 'Supabase is already clean — no duplicate dump rows or unsynced entries found.');
+      } else {
+        showFeedback('success', `Successfully cleaned ${totalDeleted} dump row(s) and synced ${totalMigrated} record(s)/day(s) in Supabase.`);
+      }
+    } catch (e) {
+      console.error('Supabase dump cleanup failed:', e);
+      showFeedback('error', 'Failed to clean duplicate dump rows from Supabase.');
+    } finally {
+      setCleaningDumps(false);
+    }
+  };
+
+  const handleRequestDumpCleanup = () => {
+    setResetConfirmModal({
+      isOpen: true,
+      title: 'Clean & Re-Sync Supabase Tables',
+      message: 'This will verify every dedicated table, migrate any missing records, remove duplicate JSON dumps from daily_data and settings, and cleanly re-sync Front Teller, Vault Control, Back Office, Income/Exp, and teller_other_adjustments rows. Proceed?',
+      onConfirm: () => {
+        setResetConfirmModal(null);
+        void executeSupabaseDumpCleanup();
+      },
+      onCancel: () => setResetConfirmModal(null)
+    });
   };
 
   const handleBackup = async () => {
@@ -689,15 +777,16 @@ const AdminCenter: React.FC = () => {
 
         {activeTab === 'intelligence' && <ConsolidatedReport />}
         {activeTab === 'settings' && <SystemSettingsPage />}
+        {activeTab === 'fiscal-year' && <FiscalYearManagement branches={branches} />}
         
         {activeTab === 'backup' && (
           <div className="bg-white p-10 rounded-[3rem] border border-slate-200 shadow-sm flex flex-col items-center text-center max-w-4xl mx-auto italic font-black">
              <div className="w-20 h-20 bg-blue-50 rounded-[2rem] flex items-center justify-center text-blue-600 mb-6 shadow-xl">
                 <Database size={40} />
              </div>
-             <h3 className="text-2xl font-black uppercase tracking-tighter text-slate-900 mb-2 italic">Master Backup & Recovery</h3>
-             <p className="text-xs font-bold text-slate-400 uppercase tracking-widest max-w-lg mb-8">
-                Download a complete system backup (daily registers, ledger accounts, branches, users, payroll, and settings) from Supabase and local storage, or restore data from an existing backup file.
+             <h3 className="text-2xl font-black uppercase tracking-tighter text-slate-900 mb-2 italic">Master Backup & Recovery (v3.0)</h3>
+             <p className="text-xs font-bold text-slate-500 uppercase tracking-wider max-w-2xl mb-8 leading-relaxed">
+                Download a complete all-module snapshot (Daily Account, Ledgers, Office Expenses, HR & Payroll, Board/KYM, Micro-Finance, Loan Insurance, Fixed Assets & Depreciation, Branches, Users & Settings) from Supabase, or restore from an existing backup file.
              </p>
              
              <div className="flex flex-col md:flex-row items-center gap-6 w-full">
@@ -726,6 +815,54 @@ const AdminCenter: React.FC = () => {
                    <span>{restoreStatus}</span>
                 </div>
              )}
+
+             {/* Supabase Duplicate Dump Cleanup Maintenance Card */}
+             <div className="mt-8 pt-8 border-t border-slate-100 w-full text-left not-italic">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-50 border border-slate-200 rounded-2xl p-6">
+                   <div className="space-y-1">
+                      <h4 className="text-sm font-black uppercase tracking-wider text-slate-900 flex items-center gap-2">
+                         <Trash2 size={16} className="text-rose-600" />
+                         <span>Supabase Duplicate Dump Cleanup</span>
+                      </h4>
+                      <p className="text-xs font-medium text-slate-600 leading-relaxed max-w-xl">
+                         Safely migrates missing records to dedicated Supabase tables, deletes legacy duplicate JSON dumps from <span className="font-mono text-slate-800">daily_data</span> / <span className="font-mono text-slate-800">settings</span>, and cleanly re-syncs Front Teller, Vault Control, Back Office, Income/Exp, and <span className="font-mono text-slate-800">teller_other_adjustments</span>.
+                      </p>
+                   </div>
+                   <button
+                      type="button"
+                      onClick={handleRequestDumpCleanup}
+                      disabled={cleaningDumps}
+                      className="shrink-0 px-5 py-3 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-black uppercase text-[10px] tracking-widest flex items-center justify-center gap-2 shadow-sm transition-all disabled:opacity-50 active:scale-95"
+                   >
+                      <RefreshCw size={14} className={cleaningDumps ? 'animate-spin' : ''} />
+                      <span>{cleaningDumps ? 'Cleaning Supabase...' : 'Clean Dump Data Now'}</span>
+                   </button>
+                </div>
+
+                {dumpCleanupSummary && (
+                   <div className="mt-4 bg-white border border-slate-200 rounded-2xl p-4 text-xs space-y-2">
+                      <div className="font-bold text-slate-800 flex items-center gap-2">
+                         <CheckCircle2 size={15} className="text-emerald-600" />
+                         <span>
+                            Removed {dumpCleanupSummary.deletedDailyDataKeys.length} row(s) from daily_data &amp; {dumpCleanupSummary.deletedSettingsKeys.length} row(s) from settings.
+                         </span>
+                      </div>
+                      {Object.keys(dumpCleanupSummary.migrated).length > 0 && (
+                         <div className="text-emerald-700 font-medium">
+                            Migrated missing records before deletion:{' '}
+                            {Object.entries(dumpCleanupSummary.migrated)
+                              .map(([tbl, cnt]) => `${tbl} (${cnt})`)
+                              .join(', ')}
+                         </div>
+                      )}
+                      {dumpCleanupSummary.errors.length > 0 && (
+                         <div className="text-rose-600 font-medium">
+                            Warnings: {dumpCleanupSummary.errors.join(' | ')}
+                         </div>
+                      )}
+                   </div>
+                )}
+             </div>
           </div>
         )}
 

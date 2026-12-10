@@ -21,6 +21,7 @@ import {
   normalizeText
 } from '../utils/chatHelpers';
 import { TeamsNotificationToast } from './TeamsNotificationToast';
+import { compressDocumentFile } from '../utils/imageCompression';
 
 interface StaffChatDrawerProps {
   isOpen: boolean;
@@ -422,7 +423,8 @@ export const StaffChatDrawer: React.FC<StaffChatDrawerProps> = ({
       }
     };
 
-    const handleStorageChange = () => {
+    const handleStorageChange = (e: StorageEvent) => {
+      if (e && e.key && !e.key.includes('chat_messages')) return;
       storageService.getChatMessages().then(msgs => {
         if (msgs) setMessages(msgs);
       }).catch(() => {});
@@ -510,7 +512,7 @@ export const StaffChatDrawer: React.FC<StaffChatDrawerProps> = ({
     const pollInterval = setInterval(() => {
       if (!isOpen || (typeof document !== 'undefined' && document.hidden)) return;
       checkServerMessages();
-    }, 10000);
+    }, 45000);
 
     return () => {
       window.removeEventListener('saccos_chat_message', handleNewMessage);
@@ -831,42 +833,42 @@ export const StaffChatDrawer: React.FC<StaffChatDrawerProps> = ({
     window.addEventListener('mouseup', handleMouseUp);
   };
 
-  // Handle File & Image Upload
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>, type: 'image' | 'file') => {
+  // Handle File & Image Upload (with automatic image compression to save bandwidth & Supabase egress)
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, type: 'image' | 'file') => {
     const files = e.target.files;
     if (!files || !files.length) return;
 
     setIsUploading(true);
     const newAttachments: ChatAttachment[] = [];
 
-    Array.from(files).forEach(file => {
-      if (file.size > 10 * 1024 * 1024) {
-        alert(`File ${file.name} is too large. Maximum allowed size is 10MB.`);
-        return;
-      }
-
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const base64 = event.target?.result as string;
+    try {
+      for (const file of Array.from(files)) {
+        if (file.size > 10 * 1024 * 1024) {
+          alert(`File ${file.name} is too large. Maximum allowed size is 10MB.`);
+          continue;
+        }
         const isImg = file.type.startsWith('image/') || type === 'image';
         const isPdf = file.type === 'application/pdf' || file.name.endsWith('.pdf');
-        
+        const base64 = await compressDocumentFile(file, 1080, 1080, 0.76);
+        const estimatedBytes = isImg ? Math.round((base64.length * 3) / 4) : file.size;
+
         newAttachments.push({
           id: `att_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
           name: file.name,
           url: base64,
-          size: file.size,
+          size: estimatedBytes,
           type: isImg ? 'image' : (isPdf ? 'pdf' : 'file'),
-          mimeType: file.type
+          mimeType: isImg ? 'image/jpeg' : file.type
         });
-
-        if (newAttachments.length === files.length) {
-          setAttachments(prev => [...prev, ...newAttachments]);
-          setIsUploading(false);
-        }
-      };
-      reader.readAsDataURL(file);
-    });
+      }
+      if (newAttachments.length > 0) {
+        setAttachments(prev => [...prev, ...newAttachments]);
+      }
+    } catch {
+      alert('Could not process selected attachment.');
+    } finally {
+      setIsUploading(false);
+    }
 
     if (fileInputRef.current) fileInputRef.current.value = '';
     if (imageInputRef.current) imageInputRef.current.value = '';

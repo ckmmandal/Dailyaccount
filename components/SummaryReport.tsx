@@ -151,13 +151,18 @@ const SummaryReport: React.FC = () => {
       }
     };
     fetchBranchStatusData();
+    const handleStatusEvent = () => {
+      void fetchBranchStatusData();
+    };
+    window.addEventListener('branchDayStatusChanged', handleStatusEvent);
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       void fetchBranchStatusData();
-    }, 180000);
+    }, 300000);
     return () => {
       isMounted = false;
       clearInterval(interval);
+      window.removeEventListener('branchDayStatusChanged', handleStatusEvent);
     };
   }, []);
 

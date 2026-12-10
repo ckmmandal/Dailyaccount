@@ -20,6 +20,7 @@ import { DayEndFieldset } from './DayEndFieldset';
 import {
   INS_BRANCH_SCOPE_PREFIX,
   MF_BRANCH_SCOPE_PREFIX,
+  ALERTS_BRANCH_SCOPE_PREFIX,
   UserMfBranchAccessMode,
   parseUserMfBranchAccess,
   applyUserMfBranchAccessToPermissions,
@@ -27,6 +28,9 @@ import {
   parseUserInsuranceBranchAccess,
   applyInsuranceBranchAccessToPermissions,
   getInsuranceBranchAccessSummary,
+  parseUserAlertsBranchAccess,
+  applyAlertsBranchAccessToPermissions,
+  getAlertsBranchAccessSummary,
   resolveCanonicalBranchKey
 } from '../utils/mfBranchFilter';
 
@@ -1447,12 +1451,69 @@ export const RolePermissionManagement: React.FC = () => {
     });
   };
 
+  const roleAlertsBranchAccess = useMemo(() => {
+    if (!workingRole) {
+      return parseUserAlertsBranchAccess([], [], undefined, availableBranches);
+    }
+    return parseUserAlertsBranchAccess([], workingRole.permissions, undefined, availableBranches);
+  }, [workingRole, availableBranches]);
+
+  const handleSetRoleAlertsBranchMode = (mode: UserMfBranchAccessMode) => {
+    if (!workingRole || workingRole.id === '1') return;
+    if (isDayEndedForBranch()) {
+      showNotice('error', getDayEndedBlockMessage());
+      return;
+    }
+    const defaultSelected =
+      mode === 'selected'
+        ? (roleAlertsBranchAccess.explicitBranchKeys.length > 0
+            ? roleAlertsBranchAccess.explicitBranchKeys
+            : [resolveCanonicalBranchKey(availableBranches[0]?.id || 'main', availableBranches)].filter(Boolean))
+        : [];
+    const nextPerms = applyAlertsBranchAccessToPermissions(
+      workingRole.permissions,
+      mode,
+      defaultSelected,
+      availableBranches,
+      false
+    );
+    setWorkingRole({
+      ...workingRole,
+      permissions: nextPerms
+    });
+  };
+
+  const handleToggleRoleAlertsBranch = (branchKey: string) => {
+    if (!workingRole || workingRole.id === '1') return;
+    if (isDayEndedForBranch()) {
+      showNotice('error', getDayEndedBlockMessage());
+      return;
+    }
+    const existing = roleAlertsBranchAccess.explicitBranchKeys;
+    const nextSelected = existing.includes(branchKey)
+      ? existing.filter(k => k !== branchKey)
+      : [...existing, branchKey];
+    const nextMode: UserMfBranchAccessMode = nextSelected.length > 0 ? 'selected' : 'login_only';
+    const nextPerms = applyAlertsBranchAccessToPermissions(
+      workingRole.permissions,
+      nextMode,
+      nextSelected,
+      availableBranches,
+      false
+    );
+    setWorkingRole({
+      ...workingRole,
+      permissions: nextPerms
+    });
+  };
+
   const preserveScopeTokens = (perms: string[]): string[] =>
     perms.filter(
       p =>
         typeof p === 'string' &&
         (p.toLowerCase().startsWith(INS_BRANCH_SCOPE_PREFIX) ||
-          p.toLowerCase().startsWith(MF_BRANCH_SCOPE_PREFIX))
+          p.toLowerCase().startsWith(MF_BRANCH_SCOPE_PREFIX) ||
+          p.toLowerCase().startsWith(ALERTS_BRANCH_SCOPE_PREFIX))
     );
 
   const handleGrantAll = () => {
@@ -2311,6 +2372,27 @@ export const RolePermissionManagement: React.FC = () => {
                           </span>
                         );
                       })()}
+                      {menuGroup.id === 'alerts_center' && (() => {
+                        if (isSuperAdminRole) {
+                          return (
+                            <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[9.5px] font-bold">
+                              <Building2 size={10} />
+                              All Branches
+                            </span>
+                          );
+                        }
+                        const badge = getAlertsBranchAccessSummary([], workingRole?.permissions, availableBranches);
+                        return (
+                          <span className={`hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[9.5px] font-bold ${
+                            badge
+                              ? 'bg-amber-50 border-amber-200 text-amber-800'
+                              : 'bg-slate-100 border-slate-200 text-slate-600'
+                          }`}>
+                            <Building2 size={10} />
+                            {badge ? badge.label.replace(/^Alerts:\s*/i, '') : 'Own Branch Only'}
+                          </span>
+                        );
+                      })()}
                       <span className="text-[10px] font-mono font-bold text-slate-500">
                         {activePermsInMenu}/{totalPermsInMenu}
                       </span>
@@ -2648,6 +2730,98 @@ export const RolePermissionManagement: React.FC = () => {
                                   'Multi-Branch Scope: Staff can switch & filter Insurance data across the checked branches (plus their own logged-in branch).'}
                                 {roleInsuranceBranchAccess.mode === 'all' &&
                                   'Head Office / Full Scope: Staff can view and filter Insurance data across all cooperative branches.'}
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Header Alerts (Bima, Loan & Saving Maturity) Branch Visibility Scope Control */}
+                      {menuGroup.id === 'alerts_center' && (
+                        <div className="px-4 py-3 bg-amber-50/50 border-t border-amber-100 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <div className="p-1.5 rounded-lg bg-amber-100 text-amber-800">
+                                <Building2 size={13} />
+                              </div>
+                              <div>
+                                <div className="text-[11px] font-black text-amber-950 uppercase tracking-wide">
+                                  Header Alerts Branch Visibility Scope (Bima, Loan & Saving Maturity)
+                                </div>
+                                <p className="text-[10px] text-amber-900/80 font-medium">
+                                  By default, users only receive maturity notifications for their own default branch. Grant All Branches or Selected Branches only to authorized users/roles.
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+
+                          {isSuperAdminRole ? (
+                            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-amber-200 text-[11px] font-bold text-amber-900">
+                              <ShieldCheck size={13} className="text-amber-700" />
+                              <span>Super Admin always receives All Branches maturity notifications.</span>
+                            </div>
+                          ) : (
+                            <div className="space-y-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                {([
+                                  { id: 'login_only', label: 'Own Branch Only (Default)' },
+                                  { id: 'selected', label: 'Selected Branches' },
+                                  { id: 'all', label: 'All Branches' }
+                                ] as const).map(opt => {
+                                  const isActive = roleAlertsBranchAccess.mode === opt.id;
+                                  return (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      disabled={isDayEnded}
+                                      onClick={() => handleSetRoleAlertsBranchMode(opt.id)}
+                                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer disabled:opacity-50 ${
+                                        isActive
+                                          ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
+                                          : 'bg-white text-slate-700 border-slate-200 hover:border-amber-400'
+                                      }`}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+
+                              {roleAlertsBranchAccess.mode === 'selected' && (
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-0.5">
+                                  {availableBranches.map(b => {
+                                    const bKey = resolveCanonicalBranchKey(b.id, availableBranches);
+                                    const isChecked = roleAlertsBranchAccess.explicitBranchKeys.includes(bKey);
+                                    return (
+                                      <label
+                                        key={b.id}
+                                        className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
+                                          isChecked
+                                            ? 'bg-white border-amber-500 text-amber-950 shadow-2xs'
+                                            : 'bg-white/80 border-slate-200 text-slate-600 hover:border-amber-300'
+                                        }`}
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={isChecked}
+                                          disabled={isDayEnded}
+                                          onChange={() => handleToggleRoleAlertsBranch(bKey)}
+                                          className="w-3.5 h-3.5 rounded text-amber-600 border-slate-300"
+                                        />
+                                        <span className="truncate">{b.name}</span>
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              <p className="text-[10px] font-semibold text-slate-600">
+                                {roleAlertsBranchAccess.mode === 'login_only' &&
+                                  'Strict Branch Isolation: Staff receive Bima, Loan & Saving Maturity alerts of their default/logged-in branch only.'}
+                                {roleAlertsBranchAccess.mode === 'selected' &&
+                                  'Multi-Branch Alerts: Staff receive Bima, Loan & Saving Maturity alerts for the checked branches (plus their own branch).'}
+                                {roleAlertsBranchAccess.mode === 'all' &&
+                                  'All Branches Alerts: Staff receive Bima, Loan & Saving Maturity alerts across all cooperative branches.'}
                               </p>
                             </div>
                           )}

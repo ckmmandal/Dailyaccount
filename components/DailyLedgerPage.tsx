@@ -998,7 +998,7 @@ const DailyLedgerPage: React.FC = () => {
 
       {detailModal.isOpen && (
         <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-[7000] flex items-start justify-center pt-6 sm:pt-10 p-3 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
-          <div className="bg-white w-full max-w-3xl rounded-2xl shadow-2xl overflow-hidden relative animate-in zoom-in-95 duration-150 my-auto sm:my-0 border border-slate-200">
+          <div className="bg-white w-full max-w-6xl rounded-2xl shadow-2xl overflow-hidden relative animate-in zoom-in-95 duration-150 my-auto sm:my-0 border border-slate-200">
             {/* Header */}
             <div className="px-4 py-3 bg-slate-900 text-white flex justify-between items-center border-b border-slate-800">
               <div>
@@ -1034,16 +1034,16 @@ const DailyLedgerPage: React.FC = () => {
                   </button>
                 </div>
               )}
-              <div className="border border-slate-200 rounded-xl overflow-hidden shadow-xs">
+              <div className="border border-slate-200 rounded-xl overflow-x-auto shadow-xs">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="bg-slate-900 text-white text-[11px] font-black uppercase tracking-wider border-b border-slate-800">
+                    <tr className="bg-slate-900 text-white text-[11px] font-black uppercase tracking-wider border-b border-slate-800 whitespace-nowrap">
                       <th className="py-2.5 px-3 text-center w-12">S.N.</th>
-                      <th className="py-2.5 px-3.5 w-1/4">Particulars</th>
-                      <th className="py-2.5 px-3.5 w-1/4">Narration</th>
-                      <th className="py-2.5 px-3 text-left w-36">Entered By</th>
+                      <th className="py-2.5 px-4">Particulars</th>
+                      <th className="py-2.5 px-4">Narration</th>
+                      <th className="py-2.5 px-4 text-left">Entered By</th>
                       <th className="py-2.5 px-3 text-center w-24">Type</th>
-                      <th className="py-2.5 px-3.5 text-right w-32">Amount</th>
+                      <th className="py-2.5 px-4 text-right w-36">Amount</th>
                       <th className="py-2.5 px-3 text-center w-24">Action</th>
                     </tr>
                   </thead>
@@ -1060,37 +1060,37 @@ const DailyLedgerPage: React.FC = () => {
                         const userMeta = resolveUserDisplay(ent);
                         return (
                           <tr key={ent.id || idx} className="hover:bg-slate-50 transition-colors">
-                            <td className="py-2.5 px-3 text-center font-bold text-slate-500 text-xs align-middle">
+                            <td className="py-2.5 px-3 text-center font-bold text-slate-500 text-xs align-middle whitespace-nowrap">
                               {idx + 1}
                             </td>
-                            <td className="py-2.5 px-3.5 align-middle">
+                            <td className="py-2.5 px-4 align-middle whitespace-nowrap">
                               {isEditing ? (
                                 <input 
                                   type="text" 
                                   disabled={isDayEnded}
                                   value={editingForm.head} 
                                   onChange={e => setEditingForm({ ...editingForm, head: e.target.value })}
-                                  className="w-full px-2 py-1 bg-white border border-blue-500 rounded text-xs font-bold uppercase disabled:bg-slate-100 disabled:text-slate-400"
+                                  className="w-full min-w-[140px] px-2 py-1 bg-white border border-blue-500 rounded text-xs font-bold uppercase disabled:bg-slate-100 disabled:text-slate-400"
                                 />
                               ) : (
-                                <div className="text-slate-900 font-bold text-xs sm:text-sm italic uppercase">{ent.head}</div>
+                                <div className="text-slate-900 font-bold text-xs sm:text-sm italic uppercase whitespace-nowrap">{ent.head}</div>
                               )}
                             </td>
-                            <td className="py-2.5 px-3.5 align-middle">
+                            <td className="py-2.5 px-4 align-middle whitespace-nowrap">
                               {isEditing ? (
                                 <input 
                                   type="text" 
                                   disabled={isDayEnded}
                                   value={editingForm.remarks} 
                                   onChange={e => setEditingForm({ ...editingForm, remarks: e.target.value })}
-                                  className="w-full px-2 py-1 bg-white border border-blue-500 rounded text-xs font-medium disabled:bg-slate-100 disabled:text-slate-400"
+                                  className="w-full min-w-[180px] px-2 py-1 bg-white border border-blue-500 rounded text-xs font-medium disabled:bg-slate-100 disabled:text-slate-400"
                                 />
                               ) : (
-                                <div className="text-slate-600 text-xs sm:text-sm font-medium">{ent.remarks || <span className="text-slate-300 italic">-</span>}</div>
+                                <div className="text-slate-600 text-xs sm:text-sm font-medium whitespace-nowrap">{ent.remarks || <span className="text-slate-300 italic">-</span>}</div>
                               )}
                             </td>
-                            <td className="py-2.5 px-3 align-middle text-left">
-                              <div className="text-slate-900 font-bold text-xs truncate uppercase">{userMeta.name}</div>
+                            <td className="py-2.5 px-4 align-middle text-left whitespace-nowrap">
+                              <div className="text-slate-900 font-bold text-xs uppercase whitespace-nowrap">{userMeta.name}</div>
                             </td>
                             <td className="py-2.5 px-3 text-center align-middle">
                               {isEditing ? (
@@ -1183,12 +1183,12 @@ const DailyLedgerPage: React.FC = () => {
                   </tbody>
                   {detailModal.entries.length > 0 && (
                     <tfoot>
-                      <tr className="bg-slate-900 text-white font-black text-xs sm:text-sm border-t border-slate-800">
-                        <td colSpan={4} className="py-3 px-3.5 uppercase tracking-wider italic text-right">Total Amount:</td>
-                        <td className="py-3 px-3.5 text-right font-mono text-emerald-400 whitespace-nowrap text-sm sm:text-base">
+                      <tr className="bg-slate-900 text-white font-black text-xs sm:text-sm border-t border-slate-800 whitespace-nowrap">
+                        <td colSpan={5} className="py-3 px-4 uppercase tracking-wider italic text-right">Total Amount:</td>
+                        <td className="py-3 px-4 text-right font-mono text-emerald-400 whitespace-nowrap text-sm sm:text-base">
                           रू {format2(detailModal.entries.reduce((sum, e) => sum + (Number(e.amount) || 0), 0))}
                         </td>
-                        <td></td>
+                        <td className="py-3 px-3"></td>
                       </tr>
                     </tfoot>
                   )}

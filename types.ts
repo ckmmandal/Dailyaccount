@@ -362,6 +362,32 @@ export interface EmailNotificationSettings {
   adminNotificationEmail?: string; // Optional administrator email for notifications/alerts
 }
 
+export interface FiscalYearBranchClosingSummary {
+  branchId: string;
+  branchName: string;
+  lastDateBs: string;
+  recordedDays: number;
+  fyInflow: number;
+  fyOutflow: number;
+  closingVaultBalance: number;
+  closingTellerBalance: number;
+  totalCashInHand: number;
+}
+
+export interface FiscalYearClosureRecord {
+  id: string;
+  fiscalYear: string; // e.g. "2082/83"
+  startDateBs: string; // e.g. "2082-04-01"
+  endDateBs: string; // e.g. "2083-03-32"
+  status: 'LOCKED' | 'OPEN';
+  lockedAt?: number;
+  lockedBy?: string;
+  unlockedAt?: number;
+  unlockedBy?: string;
+  notes?: string;
+  branchClosingSummary?: FiscalYearBranchClosingSummary[];
+}
+
 export interface SystemSettings {
   systemName: string;
   systemNameNp?: string;
@@ -388,6 +414,11 @@ export interface SystemSettings {
   twoStepIssuerName?: string;
   emailNotifications?: EmailNotificationSettings;
   autoLogoutMinutes?: number;
+  activeFiscalYear?: string;
+  fiscalYearLockThroughDateBs?: string;
+  fiscalYearClosures?: FiscalYearClosureRecord[];
+  auditLogRetentionDays?: number; // Default 7 days (0 = keep forever)
+  preserveCriticalAuditLogs?: boolean; // Keep Fiscal Year Lock & Reset logs when auto-pruning
 }
 
 export interface DenominationEntry {
