@@ -537,6 +537,9 @@ export const storageService = {
   },
 
   // Ledger Accounts
+  getLocalLedgerAccounts: (branchId?: string): LedgerAccount[] => {
+    return supabaseService.getLocalLedgerAccounts(branchId);
+  },
   getLedgerAccounts: async (branchId?: string): Promise<LedgerAccount[]> => {
     return supabaseService.getLedgerAccounts(branchId);
   },

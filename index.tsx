@@ -2,8 +2,36 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import Root from './App';
+import { AppErrorBoundary } from './components/AppErrorBoundary';
 
-registerSW({ immediate: true });
+// Register Service Worker without forcing automatic reloads while the user is logging in or entering data.
+// When a new deployment is ready, notify the UI so the user can refresh safely on demand.
+const updateSW = registerSW({
+  immediate: true,
+  onNeedRefresh() {
+    window.__SACCOS_APPLY_PWA_UPDATE__ = updateSW;
+    window.dispatchEvent(new CustomEvent('saccos_pwa_update_available'));
+  },
+  onRegisterError(err) {
+    console.warn('PWA service worker registration notice:', err);
+  },
+});
+
+// Recover once if a stale cached HTML references a chunk removed by a fresh deployment
+window.addEventListener('vite:preloadError', (event) => {
+  event.preventDefault();
+  try {
+    const key = 'saccos_vite_preload_reload_at';
+    const last = Number(sessionStorage.getItem(key) || '0');
+    const now = Date.now();
+    if (now - last > 30_000) {
+      sessionStorage.setItem(key, String(now));
+      window.location.reload();
+    }
+  } catch {
+    // Ignore storage errors
+  }
+});
 
 // Suppress Recharts defaultProps warnings globally
 const originalError = console.error;
@@ -24,6 +52,8 @@ if (!rootElement) {
 const root = ReactDOM.createRoot(rootElement);
 root.render(
   <React.StrictMode>
-    <Root />
+    <AppErrorBoundary>
+      <Root />
+    </AppErrorBoundary>
   </React.StrictMode>
 );

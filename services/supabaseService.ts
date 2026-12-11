@@ -4636,22 +4636,43 @@ export const supabaseService = {
       };
 
       try {
-        let query = supabase.from('daily_data').select('*');
-        if (!isAll && branchId) {
-          const branchAliases = [
-            branchId,
-            branchId === 'main' ? 'C01' : '',
-            branchId === 'sahodba' ? 'C02' : '',
-            branchId === 'pipra' ? 'C03' : '',
-            branchId === 'parsa' ? 'C04' : '',
-            branchId === 'C01' ? 'main' : '',
-            branchId === 'C02' ? 'sahodba' : '',
-            branchId === 'C03' ? 'pipra' : '',
-            branchId === 'C04' ? 'parsa' : ''
-          ].filter(Boolean);
-          query = query.in('branch_id', branchAliases);
+        const branchAliases = !isAll && branchId
+          ? [
+              branchId,
+              branchId === 'main' ? 'C01' : '',
+              branchId === 'sahodba' ? 'C02' : '',
+              branchId === 'pipra' ? 'C03' : '',
+              branchId === 'parsa' ? 'C04' : '',
+              branchId === 'C01' ? 'main' : '',
+              branchId === 'C02' ? 'sahodba' : '',
+              branchId === 'C03' ? 'pipra' : '',
+              branchId === 'C04' ? 'parsa' : ''
+            ].filter(Boolean)
+          : null;
+
+        let dailyQuery = supabase.from('daily_data').select('*');
+        let boQuery = supabase.from('back_office_entries').select('*');
+        let ledgerQuery = supabase.from('front_teller_ledger_entries').select('*');
+        if (branchAliases && branchAliases.length > 0) {
+          dailyQuery = dailyQuery.in('branch_id', branchAliases);
+          boQuery = boQuery.in('branch_id', branchAliases);
+          ledgerQuery = ledgerQuery.in('branch_id', branchAliases);
         }
-        const { data, error } = await query;
+
+        // Execute all 3 independent Supabase queries in parallel instead of sequentially
+        const [dailyRes, boRes, ledgerRes] = await Promise.all([
+          dailyQuery,
+          Promise.resolve(boQuery).catch(errBo => {
+            console.warn("Notice fetching back_office_entries in getAllDailyData:", errBo);
+            return { data: null, error: errBo };
+          }),
+          Promise.resolve(ledgerQuery).catch(errLedger => {
+            console.warn("Notice fetching front_teller_ledger_entries in getAllDailyData:", errLedger);
+            return { data: null, error: errLedger };
+          })
+        ]);
+
+        const { data, error } = dailyRes;
         if (error) throw error;
         
         const result: Record<string, DailyData> = {};
@@ -4684,118 +4705,80 @@ export const supabaseService = {
         });
 
         // Also populate from back_office_entries only for dates that do not already have daily_data
-        try {
-          let boQuery = supabase.from('back_office_entries').select('*');
-          if (!isAll && branchId) {
-            const branchAliases = [
-              branchId,
-              branchId === 'main' ? 'C01' : '',
-              branchId === 'sahodba' ? 'C02' : '',
-              branchId === 'pipra' ? 'C03' : '',
-              branchId === 'parsa' ? 'C04' : '',
-              branchId === 'C01' ? 'main' : '',
-              branchId === 'C02' ? 'sahodba' : '',
-              branchId === 'C03' ? 'pipra' : '',
-              branchId === 'C04' ? 'parsa' : ''
-            ].filter(Boolean);
-            boQuery = boQuery.in('branch_id', branchAliases);
-          }
-          const { data: boData } = await boQuery;
-          if (boData && boData.length > 0) {
-            boData.forEach(row => {
-              const bsKey = toBsDateString(row.date);
-              const k = bsKey;
-              // Only seed if no daily_data row exists for this date so deletions in daily_data are never reverted
-              if (!result[k]) {
-                result[k] = {
-                  date: bsKey,
-                  branchId: row.branch_id || (isAll ? 'main' : branchId) || 'main',
-                  officeTransactions: [],
-                  denominations: [],
-                  denoAdjustments: [],
-                  transactions: [],
-                  remittances: []
-                };
-                const boItem: OfficeAccountEntry = row.data || {
-                  id: String(row.id),
-                  head: row.head || 'General',
-                  amount: Number(row.amount) || 0,
-                  type: row.type === 'in' ? 'in' : 'out',
-                  date: bsKey,
-                  remarks: row.remarks || '',
-                  createdBy: 'sys',
-                  branchId: row.branch_id || (isAll ? 'main' : branchId) || 'main',
-                  origin: 'report'
-                };
-                result[k].officeTransactions.push(boItem);
-              }
-            });
-          }
-        } catch (errBo) {
-          console.warn("Notice fetching back_office_entries in getAllDailyData:", errBo);
+        const boData = boRes?.data;
+        if (Array.isArray(boData) && boData.length > 0) {
+          boData.forEach(row => {
+            const bsKey = toBsDateString(row.date);
+            const k = bsKey;
+            // Only seed if no daily_data row exists for this date so deletions in daily_data are never reverted
+            if (!result[k]) {
+              result[k] = {
+                date: bsKey,
+                branchId: row.branch_id || (isAll ? 'main' : branchId) || 'main',
+                officeTransactions: [],
+                denominations: [],
+                denoAdjustments: [],
+                transactions: [],
+                remittances: []
+              };
+              const boItem: OfficeAccountEntry = row.data || {
+                id: String(row.id),
+                head: row.head || 'General',
+                amount: Number(row.amount) || 0,
+                type: row.type === 'in' ? 'in' : 'out',
+                date: bsKey,
+                remarks: row.remarks || '',
+                createdBy: 'sys',
+                branchId: row.branch_id || (isAll ? 'main' : branchId) || 'main',
+                origin: 'report'
+              };
+              result[k].officeTransactions.push(boItem);
+            }
+          });
         }
 
         // Ensure granular ledger entries from front_teller_ledger_entries are also merged
-        try {
-          let ledgerQuery = supabase.from('front_teller_ledger_entries').select('*');
-          if (!isAll && branchId) {
-            const branchAliases = [
-              branchId,
-              branchId === 'main' ? 'C01' : '',
-              branchId === 'sahodba' ? 'C02' : '',
-              branchId === 'pipra' ? 'C03' : '',
-              branchId === 'parsa' ? 'C04' : '',
-              branchId === 'C01' ? 'main' : '',
-              branchId === 'C02' ? 'sahodba' : '',
-              branchId === 'C03' ? 'pipra' : '',
-              branchId === 'C04' ? 'parsa' : ''
-            ].filter(Boolean);
-            ledgerQuery = ledgerQuery.in('branch_id', branchAliases);
-          }
-          const { data: ledgerData } = await ledgerQuery;
-          if (ledgerData && ledgerData.length > 0) {
-            ledgerData.forEach(row => {
-              const bsKey = toBsDateString(row.date);
-              const k = bsKey;
-              if (!result[k]) {
-                result[k] = {
-                  date: bsKey,
-                  branchId: row.branch_id || (isAll ? 'main' : branchId) || 'main',
-                  officeTransactions: [],
-                  denominations: [],
-                  denoAdjustments: [],
-                  transactions: [],
-                  remittances: []
-                };
-              }
-              const txList = result[k].transactions || [];
-              const rowId = String(row.id);
-              const rowDesc = (row.account_title || row.description || '').trim();
-              const rowAmt = Number(row.amount) || 0;
-              const rowType = row.type === 'in' ? 'in' : 'out';
-              const isAlreadyPresent = txList.some(t => 
-                (t.id && t.id === rowId) || 
-                (t.description?.trim().toUpperCase() === rowDesc.toUpperCase() && Number(t.amount) === rowAmt && t.type === rowType)
-              );
-              if (!isAlreadyPresent) {
-                const txItem: ReceivablePayableEntry = {
-                  id: rowId,
-                  description: rowDesc,
-                  accountId: row.account_id || row.data?.accountId,
-                  amount: rowAmt,
-                  type: rowType,
-                  remarks: row.remarks || '',
-                  date: bsKey,
-                  createdBy: 'sys',
-                  branchId: row.branch_id || (isAll ? 'main' : branchId) || 'main'
-                };
-                txList.push(txItem);
-                result[k].transactions = txList;
-              }
-            });
-          }
-        } catch (errLedger) {
-          console.warn("Notice fetching front_teller_ledger_entries in getAllDailyData:", errLedger);
+        const ledgerData = ledgerRes?.data;
+        if (Array.isArray(ledgerData) && ledgerData.length > 0) {
+          ledgerData.forEach(row => {
+            const bsKey = toBsDateString(row.date);
+            const k = bsKey;
+            if (!result[k]) {
+              result[k] = {
+                date: bsKey,
+                branchId: row.branch_id || (isAll ? 'main' : branchId) || 'main',
+                officeTransactions: [],
+                denominations: [],
+                denoAdjustments: [],
+                transactions: [],
+                remittances: []
+              };
+            }
+            const txList = result[k].transactions || [];
+            const rowId = String(row.id);
+            const rowDesc = (row.account_title || row.description || '').trim();
+            const rowAmt = Number(row.amount) || 0;
+            const rowType = row.type === 'in' ? 'in' : 'out';
+            const isAlreadyPresent = txList.some(t => 
+              (t.id && t.id === rowId) || 
+              (t.description?.trim().toUpperCase() === rowDesc.toUpperCase() && Number(t.amount) === rowAmt && t.type === rowType)
+            );
+            if (!isAlreadyPresent) {
+              const txItem: ReceivablePayableEntry = {
+                id: rowId,
+                description: rowDesc,
+                accountId: row.account_id || row.data?.accountId,
+                amount: rowAmt,
+                type: rowType,
+                remarks: row.remarks || '',
+                date: bsKey,
+                createdBy: 'sys',
+                branchId: row.branch_id || (isAll ? 'main' : branchId) || 'main'
+              };
+              txList.push(txItem);
+              result[k].transactions = txList;
+            }
+          });
         }
         
         // Update local storage cache: wipe stale keys for this branch and write fresh remote result
@@ -5090,6 +5073,19 @@ export const supabaseService = {
   },
 
   // Ledger Accounts (strictly user-created accounts only; no auto-generated HR staff accounts)
+  getLocalLedgerAccounts(branchId?: string): LedgerAccount[] {
+    const cached = getLocalDB<LedgerAccount[]>('ledger_accounts', [])
+      .filter(acc => acc && acc.id && !String(acc.id).startsWith('staff_'));
+    if (branchId && branchId !== 'all') {
+      const targetNorm = normalizeBranchId(branchId);
+      return cached.filter(a => {
+        const aBranchNorm = normalizeBranchId(a.branchId);
+        const empBranchNorm = a.employeeBranchId ? normalizeBranchId(a.employeeBranchId) : '';
+        return aBranchNorm === targetNorm || (empBranchNorm !== '' && empBranchNorm === targetNorm);
+      });
+    }
+    return cached;
+  },
   async getLedgerAccounts(branchId?: string): Promise<LedgerAccount[]> {
     const key = `ledger_accounts_${normalizeBranchId(branchId)}`;
     return fetchWithCache(key, async () => {

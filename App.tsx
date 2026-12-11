@@ -44,6 +44,8 @@ import { LoginPopupNoticeModal } from './components/LoginPopupNoticeModal';
 import { DailyAlertViewerModal, DailyAlertCategory } from './components/DailyAlertViewerModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAUpdateBanner } from './components/PWAUpdateBanner';
+import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { Permission, PayrollRecord, Employee, Branch, PopupNotice, ChatMessage, LoanInsuranceRecord, Notice } from './types';
 import { storageService } from './services/storageService';
 import { loanInsuranceService } from './services/loanInsuranceService';
@@ -344,6 +346,7 @@ const AppLayout: React.FC = () => {
 
   // Fetch live branch operational statuses (LIVE, OPEN, END, HOLIDAY, CLOSING)
   useEffect(() => {
+    if (!user?.id) return;
     let isMounted = true;
     let blockToastTimer: ReturnType<typeof setTimeout> | null = null;
     const fetchStatuses = async () => {
@@ -401,7 +404,9 @@ const AppLayout: React.FC = () => {
       fetchStatuses();
     };
 
-    fetchStatuses();
+    const initialTimer = setTimeout(() => {
+      if (isMounted) void fetchStatuses();
+    }, 900);
     const interval = setInterval(checkDateRolloverAndRefresh, 180000); // 3m auto-refresh (paused while tab hidden)
     const handleVisibilityRefresh = () => {
       if (typeof document !== 'undefined' && !document.hidden) {
@@ -414,6 +419,7 @@ const AppLayout: React.FC = () => {
     document.addEventListener('visibilitychange', handleVisibilityRefresh);
     return () => {
       isMounted = false;
+      clearTimeout(initialTimer);
       clearInterval(interval);
       if (blockToastTimer) clearTimeout(blockToastTimer);
       window.removeEventListener('branchDayStatusChanged', handleDayStatusChanged);
@@ -421,7 +427,7 @@ const AppLayout: React.FC = () => {
       window.removeEventListener('storage', handleStatusStorage);
       document.removeEventListener('visibilitychange', handleVisibilityRefresh);
     };
-  }, []);
+  }, [user?.id]);
 
   // Check for active login popup announcements upon login / session start / page refresh
   useEffect(() => {
@@ -485,7 +491,9 @@ const AppLayout: React.FC = () => {
       }
     };
 
-    checkActivePopup();
+    const popupTimer = setTimeout(() => {
+      if (isMounted) void checkActivePopup();
+    }, 900);
 
     const handlePopupUpdate = (e: any) => {
       // If a popup was updated or newly created, remove it from dismissed set so it displays immediately
@@ -500,6 +508,7 @@ const AppLayout: React.FC = () => {
     window.addEventListener('saccos_popup_notice_updated', handlePopupUpdate);
     return () => {
       isMounted = false;
+      clearTimeout(popupTimer);
       window.removeEventListener('saccos_popup_notice_updated', handlePopupUpdate);
     };
   }, [user?.id, branch?.id, user?.branchId]);
@@ -522,16 +531,24 @@ const AppLayout: React.FC = () => {
   const [chatTargetToOpen, setChatTargetToOpen] = useState<any>(null);
   const [appIncomingToast, setAppIncomingToast] = useState<TeamsToastData | null>(null);
 
-  // Keep employees and users in sync for chat profile resolution
+  // Keep employees and users in sync for chat profile resolution (only after login, deferred so Dashboard loads first)
   useEffect(() => {
-    storageService.getEmployees().then(list => {
-      if (list) setEmployeesList(list);
-    }).catch(() => {});
+    if (!user?.id) return;
+    let isMounted = true;
+    const timer = setTimeout(() => {
+      storageService.getEmployees().then(list => {
+        if (isMounted && list) setEmployeesList(list);
+      }).catch(() => {});
 
-    storageService.getUsers().then(list => {
-      if (list) setUsersList(list);
-    }).catch(() => {});
-  }, []);
+      storageService.getUsers().then(list => {
+        if (isMounted && list) setUsersList(list);
+      }).catch(() => {});
+    }, 2200);
+    return () => {
+      isMounted = false;
+      clearTimeout(timer);
+    };
+  }, [user?.id]);
 
   const appUserProfile = useMemo(() => {
     return getUserChatProfile(user, employeesList, usersList);
@@ -661,10 +678,10 @@ const AppLayout: React.FC = () => {
         knownChatMsgIdsRef.current.clear();
         toastedChatMsgIdsRef.current.clear();
         isChatInitializedRef.current = false;
-        // Check unread shortly after login transition to trigger notification toast
+        // Check unread shortly after login transition (deferred so Dashboard gets network priority)
         const timer = setTimeout(() => {
           checkUnreadChat();
-        }, 500);
+        }, 2500);
         return () => clearTimeout(timer);
       }
     } else {
@@ -678,7 +695,10 @@ const AppLayout: React.FC = () => {
   }, [user?.id]);
 
   useEffect(() => {
-    checkUnreadChat();
+    if (!user?.id) return;
+    const initialChatTimer = setTimeout(() => {
+      checkUnreadChat();
+    }, 2600);
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       checkUnreadChat();
@@ -740,6 +760,7 @@ const AppLayout: React.FC = () => {
     window.addEventListener('storage', handleChatStorageEvt);
 
     return () => {
+      clearTimeout(initialChatTimer);
       clearInterval(interval);
       window.removeEventListener('saccos_chat_message', handleMsgEvt);
       window.removeEventListener('saccos_chat_delete', handleMsgEvt);
@@ -790,16 +811,21 @@ const AppLayout: React.FC = () => {
   };
 
   useEffect(() => {
-    const fetchBranches = async () => {
+    if (!user?.id) return;
+    let isMounted = true;
+    const timer = setTimeout(async () => {
       try {
         const list = await storageService.getBranches();
-        setAllBranches(list || []);
+        if (isMounted) setAllBranches(list || []);
       } catch (err) {
         console.error("Failed to fetch branches", err);
       }
+    }, 1500);
+    return () => {
+      isMounted = false;
+      clearTimeout(timer);
     };
-    fetchBranches();
-  }, []);
+  }, [user?.id]);
 
   const combinedBranches = useMemo(() => {
     const defaultBranches: Branch[] = [
@@ -832,6 +858,8 @@ const AppLayout: React.FC = () => {
     } catch (e) {
       setNepaliToday('2083 - Shrawan - 31, Sunday');
     }
+
+    if (!user?.id) return;
     
     // Check 1-day alerts: Bima Maturity, Loan Maturity, Saving Maturity, and Active Notices matching today
     const checkDailyAlerts = async (options?: { allowRemoteFetch?: boolean }) => {
@@ -986,20 +1014,25 @@ const AppLayout: React.FC = () => {
       void checkDailyAlerts({ allowRemoteFetch: false });
     };
 
-    void checkDailyAlerts({ allowRemoteFetch: true });
+    // Show cached alerts immediately (0ms), then defer heavy remote MF/Notice fetches so Dashboard loads first
+    void checkDailyAlerts({ allowRemoteFetch: false });
+    const remoteAlertsTimer = setTimeout(() => {
+      void checkDailyAlerts({ allowRemoteFetch: true });
+    }, 2800);
     const interval = setInterval(runDailyAlertsIfVisible, DAILY_ALERTS_REMOTE_COOLDOWN_MS);
     window.addEventListener('storage', handleAlertsStorage);
     window.addEventListener('focus', handleDailyAlertsFocus);
     window.addEventListener('saccos_popup_notice_updated', handleLocalAlertsUpdate);
     window.addEventListener('mf_savings_updated', handleLocalAlertsUpdate);
     return () => {
+      clearTimeout(remoteAlertsTimer);
       clearInterval(interval);
       window.removeEventListener('storage', handleAlertsStorage);
       window.removeEventListener('focus', handleDailyAlertsFocus);
       window.removeEventListener('saccos_popup_notice_updated', handleLocalAlertsUpdate);
       window.removeEventListener('mf_savings_updated', handleLocalAlertsUpdate);
     };
-  }, [branch, isSuperAdmin, user?.branchId, user?.permissions, role?.permissions, combinedBranches]);
+  }, [user?.id, branch?.id, branch?.name, isSuperAdmin, user?.branchId, user?.permissions, role?.permissions, combinedBranches]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -1058,7 +1091,10 @@ const AppLayout: React.FC = () => {
         console.error("Failed to fetch linked employee", error);
       }
     };
-    fetchLinkedEmployee();
+    const empTimer = setTimeout(() => {
+      void fetchLinkedEmployee();
+    }, 1800);
+    return () => clearTimeout(empTimer);
   }, [user?.id, user?.username, isSuperAdmin]);
 
   const currentBranchName = useMemo(() => {
@@ -1880,26 +1916,28 @@ const AppLayout: React.FC = () => {
 
         <div className="flex-1 overflow-y-auto p-3 md:p-4">
           <div key={currentBranchId} className="w-full h-full">
-            <Routes>
-              <Route path="/" element={<DefaultRedirect />} />
-              <Route path="/dashboard" element={<ProtectedRoute permission="view_reports"><SummaryReport /></ProtectedRoute>} />
-              <Route path="/entry" element={<ProtectedRoute permission="view_cash_entry"><DailyCashEntry /></ProtectedRoute>} />
-              <Route path="/settlement" element={<ProtectedRoute permission="view_cash_entry"><SettlementPage /></ProtectedRoute>} />
-              <Route path="/transaction" element={<ProtectedRoute permission="view_daily_ledger"><DailyLedgerPage /></ProtectedRoute>} />
-              <Route path="/report" element={<ProtectedRoute permission="view_reports"><ReportsPage /></ProtectedRoute>} />
-              <Route path="/ledger" element={<ProtectedRoute permission="view_ledger_names"><LedgerManagement /></ProtectedRoute>} />
-              <Route path="/income-expense" element={<ProtectedRoute permission="view_income_expense"><IncomeExpensePage /></ProtectedRoute>} />
-              <Route path="/office-expense" element={<ProtectedRoute permission="view_office_expenses"><OfficeExpenseManager branches={allBranches} currentBranch={branch} user={user} settings={settings} /></ProtectedRoute>} />
-              <Route path="/notice-download/*" element={<ProtectedRoute permission="manage_notices"><NoticeDownload /></ProtectedRoute>} />
-              <Route path="/calculator" element={<ProtectedRoute permission="sub_tool_calculator_view"><CalculatorPage /></ProtectedRoute>} />
-              <Route path="/remit" element={<ProtectedRoute permission="sub_tool_remit_view"><RemitPage /></ProtectedRoute>} />
-              <Route path="/hr/*" element={<ProtectedRoute permission="manage_hr"><HRManagement /></ProtectedRoute>} />
-              <Route path="/insurance/*" element={<ProtectedRoute permission="view_insurance"><LoanInsuranceManagement /></ProtectedRoute>} />
-              <Route path="/micro-finance/*" element={<ProtectedRoute permission="view_microfinance"><MicroFinanceManagement /></ProtectedRoute>} />
-              <Route path="/depreciation/*" element={<ProtectedRoute permission="view_depreciation"><DepreciationManagement /></ProtectedRoute>} />
-              <Route path="/admin/*" element={<ProtectedRoute permission="manage_users"><AdminCenter /></ProtectedRoute>} />
-              <Route path="*" element={<DefaultRedirect />} />
-            </Routes>
+            <AppErrorBoundary scopeLabel="Page">
+              <Routes>
+                <Route path="/" element={<DefaultRedirect />} />
+                <Route path="/dashboard" element={<ProtectedRoute permission="view_reports"><SummaryReport /></ProtectedRoute>} />
+                <Route path="/entry" element={<ProtectedRoute permission="view_cash_entry"><DailyCashEntry /></ProtectedRoute>} />
+                <Route path="/settlement" element={<ProtectedRoute permission="view_cash_entry"><SettlementPage /></ProtectedRoute>} />
+                <Route path="/transaction" element={<ProtectedRoute permission="view_daily_ledger"><DailyLedgerPage /></ProtectedRoute>} />
+                <Route path="/report" element={<ProtectedRoute permission="view_reports"><ReportsPage /></ProtectedRoute>} />
+                <Route path="/ledger" element={<ProtectedRoute permission="view_ledger_names"><LedgerManagement /></ProtectedRoute>} />
+                <Route path="/income-expense" element={<ProtectedRoute permission="view_income_expense"><IncomeExpensePage /></ProtectedRoute>} />
+                <Route path="/office-expense" element={<ProtectedRoute permission="view_office_expenses"><OfficeExpenseManager branches={allBranches} currentBranch={branch} user={user} settings={settings} /></ProtectedRoute>} />
+                <Route path="/notice-download/*" element={<ProtectedRoute permission="manage_notices"><NoticeDownload /></ProtectedRoute>} />
+                <Route path="/calculator" element={<ProtectedRoute permission="sub_tool_calculator_view"><CalculatorPage /></ProtectedRoute>} />
+                <Route path="/remit" element={<ProtectedRoute permission="sub_tool_remit_view"><RemitPage /></ProtectedRoute>} />
+                <Route path="/hr/*" element={<ProtectedRoute permission="manage_hr"><HRManagement /></ProtectedRoute>} />
+                <Route path="/insurance/*" element={<ProtectedRoute permission="view_insurance"><LoanInsuranceManagement /></ProtectedRoute>} />
+                <Route path="/micro-finance/*" element={<ProtectedRoute permission="view_microfinance"><MicroFinanceManagement /></ProtectedRoute>} />
+                <Route path="/depreciation/*" element={<ProtectedRoute permission="view_depreciation"><DepreciationManagement /></ProtectedRoute>} />
+                <Route path="/admin/*" element={<ProtectedRoute permission="manage_users"><AdminCenter /></ProtectedRoute>} />
+                <Route path="*" element={<DefaultRedirect />} />
+              </Routes>
+            </AppErrorBoundary>
           </div>
         </div>
       </main>
@@ -2037,6 +2075,7 @@ const Root: React.FC = () => {
       <AuthProvider>
         <AppLayout />
         <OfflineIndicator />
+        <PWAUpdateBanner />
       </AuthProvider>
     </BrowserRouter>
   );

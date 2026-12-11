@@ -118,10 +118,48 @@ const SummaryReport: React.FC = () => {
     }
   };
 
-  const [allDailyData, setAllDailyData] = useState<Record<string, DailyData>>({});
-  const [ledgers, setLedgers] = useState<LedgerAccount[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [branches, setBranches] = useState<Branch[]>([]);
+  const activeBranchId = branch?.id || user?.branchId || 'main';
+  const initialScopeKey = effectiveConsolidated ? 'all' : activeBranchId;
+
+  const [allDailyData, setAllDailyData] = useState<Record<string, DailyData>>(() => {
+    try {
+      return storageService.getLocalDailyData(initialScopeKey) || {};
+    } catch {
+      return {};
+    }
+  });
+  const [ledgers, setLedgers] = useState<LedgerAccount[]>(() => {
+    try {
+      return storageService.getLocalLedgerAccounts(initialScopeKey) || [];
+    } catch {
+      return [];
+    }
+  });
+  const [loading, setLoading] = useState<boolean>(() => {
+    try {
+      const cachedDaily = storageService.getLocalDailyData(initialScopeKey);
+      const cachedLedgers = storageService.getLocalLedgerAccounts(initialScopeKey);
+      return Object.keys(cachedDaily || {}).length === 0 && (cachedLedgers || []).length === 0;
+    } catch {
+      return false;
+    }
+  });
+  const [isSyncing, setIsSyncing] = useState<boolean>(true);
+  const [branches, setBranches] = useState<Branch[]>(() => {
+    try {
+      const saved = localStorage.getItem('saccos_db_branches');
+      const parsed = saved ? JSON.parse(saved) : [];
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    } catch {
+      // ignore
+    }
+    return [
+      { id: 'main', name: 'Ratauli Head Office', code: 'C01', location: 'Ratauli' },
+      { id: 'sahodba', name: 'Sahodba Branch', code: 'C02', location: 'Sahodba' },
+      { id: 'pipra', name: 'Pipra Branch', code: 'C03', location: 'Pipra' },
+      { id: 'parsa', name: 'Parsa Branch', code: 'C04', location: 'Parsa' }
+    ];
+  });
   const [branchStatuses, setBranchStatuses] = useState<Record<string, BranchOperationalStatus>>({});
 
   // Load branches and their real-time operational statuses
@@ -225,51 +263,67 @@ const SummaryReport: React.FC = () => {
 
   useEffect(() => {
     let isMounted = true;
+    const scopeKey = effectiveConsolidated ? 'all' : activeBranchId;
+
+    // 1. Immediately hydrate from local cache (0ms render, no spinner if data is cached)
+    let hasCachedData = false;
+    try {
+      const cachedDaily = storageService.getLocalDailyData(scopeKey) || {};
+      const cachedLedgers = storageService.getLocalLedgerAccounts(scopeKey) || [];
+      if (Object.keys(cachedDaily).length > 0 || cachedLedgers.length > 0) {
+        hasCachedData = true;
+        setAllDailyData(cachedDaily);
+        setLedgers(cachedLedgers);
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
+    } catch {
+      setLoading(false);
+    }
+
+    // 2. Never trap the user on a full-screen spinner if Supabase is slow on a cold browser
+    const slowFallbackTimer = setTimeout(() => {
+      if (isMounted) {
+        setLoading(false);
+      }
+    }, 2200);
+
     const fetchData = async () => {
       try {
-        setLoading(true);
-        if (effectiveConsolidated) {
-          // Fetch consolidated data across all branches
-          const [dataMap, ledgerAccs] = await Promise.all([
-            storageService.getAllData('all'),
-            storageService.getLedgerAccounts('all')
-          ]);
-          if (isMounted) {
-            setAllDailyData(dataMap || {});
-            setLedgers(ledgerAccs || []);
-          }
-        } else if (branch) {
-          // Fetch individual branch data
-          const [dataMap, ledgerAccs] = await Promise.all([
-            storageService.getAllData(branch.id),
-            storageService.getLedgerAccounts(branch.id)
-          ]);
-          if (isMounted) {
-            setAllDailyData(dataMap || {});
-            setLedgers(ledgerAccs || []);
-          }
+        setIsSyncing(true);
+        const [dataMap, ledgerAccs] = await Promise.all([
+          storageService.getAllData(scopeKey),
+          storageService.getLedgerAccounts(scopeKey)
+        ]);
+        if (isMounted) {
+          setAllDailyData(dataMap || {});
+          setLedgers(ledgerAccs || []);
         }
       } catch (err) {
         console.warn("Notice: Dashboard data fetch fallback to local store:", err);
-        if (isMounted) {
+        if (isMounted && !hasCachedData) {
           try {
-            const fallbackData = storageService.getLocalDailyData(effectiveConsolidated ? 'all' : branch?.id);
+            const fallbackData = storageService.getLocalDailyData(scopeKey);
             setAllDailyData(fallbackData || {});
           } catch {
             // fallback error ignored
           }
         }
       } finally {
+        clearTimeout(slowFallbackTimer);
         if (isMounted) {
           setLoading(false);
+          setIsSyncing(false);
         }
       }
     };
-    fetchData();
+    void fetchData();
     return () => {
       isMounted = false;
+      clearTimeout(slowFallbackTimer);
     };
-  }, [branch, effectiveConsolidated]);
+  }, [activeBranchId, effectiveConsolidated]);
 
   // Comprehensive Calculation of Today's Specific Cash Position, Ledger Accounts, and Balances
   const computedMetrics = useMemo(() => {
@@ -911,10 +965,16 @@ const SummaryReport: React.FC = () => {
       
       {/* Top Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-2 border-b border-slate-200/80">
-        <div>
+        <div className="flex items-center gap-3">
           <h1 className="text-2xl md:text-3xl font-black text-slate-900 tracking-tight">
             Financial <span className="text-[#133824] italic font-serif font-normal">Dashboard</span>
           </h1>
+          {isSyncing && (
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-lg">
+              <span className="w-2.5 h-2.5 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin" />
+              <span>Updating...</span>
+            </span>
+          )}
         </div>
 
         {/* Right side: Multi-branch Live Status Indicators (with symbolic colors) & Consolidated Toggle */}

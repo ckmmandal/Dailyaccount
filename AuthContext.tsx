@@ -1,4 +1,4 @@
-import React, { useState, createContext, useContext, useEffect, useRef, useCallback } from 'react';
+import React, { useState, createContext, useContext, useEffect, useRef, useCallback, useMemo } from 'react';
 import { User, Permission, Role, Branch, SystemSettings } from './types';
 import { supabaseService } from './services/supabaseService';
 import { clearAuthToken, getAuthHeaders } from './services/authToken';
@@ -283,11 +283,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const fetchInitialData = async () => {
     try {
+      const activeUser = userRef.current;
+
+      // On the Login Page (unauthenticated), only fetch lightweight system settings (logo/title)
+      // so we never choke network connections or waste Supabase egress before login.
+      if (!activeUser) {
+        const s = await supabaseService.getSettings().catch(() => null);
+        const finalSettings = s ? {
+          ...DEFAULT_SETTINGS,
+          ...s,
+          logoUrl:
+            s.logoUrl === undefined || s.logoUrl === null
+              ? '/system_logo.png'
+              : s.logoUrl.includes('picsum.photos')
+                ? '/system_logo.png'
+                : s.logoUrl
+        } : (settings || DEFAULT_SETTINGS);
+        setSettings(finalSettings);
+        try {
+          localStorage.setItem('ZEN_AUTH_SETTINGS', JSON.stringify(finalSettings));
+          localStorage.setItem('saccos_db_settings', JSON.stringify(finalSettings));
+        } catch {
+          // Ignore storage errors
+        }
+        return;
+      }
+
       const [s, r, b, emps] = await Promise.all([
         supabaseService.getSettings().catch(() => null),
         supabaseService.getRoles().catch(() => []),
         supabaseService.getBranches().catch(() => []),
-        supabaseService.getEmployees().catch(() => [])
+        !activeUser.branchId ? supabaseService.getEmployees().catch(() => []) : Promise.resolve([])
       ]);
 
       const finalSettings = s ? {
@@ -316,8 +342,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         try { localStorage.setItem('saccos_db_branches', JSON.stringify(b)); } catch {}
       }
 
-      // If user is logged in, refresh latest permissions/role directly from Supabase (uncached)
-      const activeUser = userRef.current;
+      // Refresh latest permissions/role directly from Supabase (uncached)
       if (activeUser) {
         const remoteUser =
           (await supabaseService
@@ -430,9 +455,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     userRef.current = finalUser;
     setUser(finalUser);
     safePersistAuthUser(finalUser);
-    // Immediately refresh roles and latest user permissions directly from Supabase
-    void refreshRoles().catch(() => {});
-    void refreshUser(finalUser).catch(() => {});
+    // Defer background role/branch/user sync slightly so the Dashboard gets full network priority right after sign-in
+    setTimeout(() => {
+      if (!userRef.current || userRef.current.username !== finalUser.username) return;
+      void refreshRoles().catch(() => {});
+      void refreshBranches().catch(() => {});
+      void refreshUser(finalUser).catch(() => {});
+    }, 1200);
   };
 
   const logout = () => {
@@ -632,14 +661,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [user?.id, user?.username]);
 
-  const role = user ? (Array.isArray(roles) ? roles : []).find(r => 
-    r && (
-      r.id === user.roleId || 
-      String(r.id) === String(user.roleId) || 
-      (r.name && user.role && r.name.toLowerCase() === user.role.toLowerCase())
-    )
-  ) || null : null;
-  const branch = resolveBranch(user, branches);
+  const hasUser = Boolean(user);
+  const userRoleId = user?.roleId;
+  const userRoleName = user?.role;
+  const userLegacyBranchId = (user as (User & { branch_id?: string }) | null)?.branch_id;
+  const userDepartment = user?.department;
+  const userBranchId = user?.branchId;
+
+  const role = useMemo(() => {
+    if (!hasUser) return null;
+    return (Array.isArray(roles) ? roles : []).find(r => 
+      r && (
+        r.id === userRoleId || 
+        String(r.id) === String(userRoleId) || 
+        (r.name && userRoleName && r.name.toLowerCase() === userRoleName.toLowerCase())
+      )
+    ) || null;
+  }, [hasUser, userRoleId, userRoleName, roles]);
+
+  const branch = useMemo(() => {
+    if (!hasUser) return null;
+    return resolveBranch(
+      {
+        branchId: userBranchId,
+        branch_id: userLegacyBranchId,
+        department: userDepartment,
+      } as User,
+      branches
+    );
+  }, [hasUser, userBranchId, userLegacyBranchId, userDepartment, branches]);
 
   const isSuperAdmin = Boolean(
     user && (

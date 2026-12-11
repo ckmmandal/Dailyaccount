@@ -521,8 +521,11 @@ function validateStrongPasswordServer(password: string): string | null {
 
 // Server-side SMTP transporter factory (reads credentials strictly from process.env)
 function createServerSmtpTransporter(companyName?: string) {
+  if (!(process.env.SMTP_USER || "").trim() || !(process.env.SMTP_PASS || "").trim()) {
+    loadLocalEnv();
+  }
   const effectiveCompany = companyName || "रतौली बचत तथा ऋण सहकारी संस्था लिमिटेड";
-  const host = process.env.SMTP_HOST || "smtp.gmail.com";
+  const host = (process.env.SMTP_HOST || "smtp.gmail.com").trim();
   const port = Number(process.env.SMTP_PORT || 465);
   const secure = process.env.SMTP_SECURE !== undefined ? process.env.SMTP_SECURE === "true" : port === 465;
   const user = (process.env.SMTP_USER || "").trim();
