@@ -30,28 +30,51 @@ import {
   verifyTwoStepTrustToken,
 } from "./api/_totpHelper.js";
 
-// Load local .env file without overriding already-set process environment variables
+// Load local .env / .env.local files without overriding non-empty process environment variables
 function loadLocalEnv(): void {
+  const candidateDirs = new Set<string>([process.cwd()]);
   try {
-    const envPath = path.resolve(process.cwd(), ".env");
-    if (!fs.existsSync(envPath)) return;
-    const raw = fs.readFileSync(envPath, "utf8");
-    for (const line of raw.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const eqIdx = trimmed.indexOf("=");
-      if (eqIdx === -1) continue;
-      const key = trimmed.slice(0, eqIdx).trim();
-      let val = trimmed.slice(eqIdx + 1).trim();
-      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-        val = val.slice(1, -1);
-      }
-      if (key && process.env[key] === undefined) {
-        process.env[key] = val;
-      }
+    if (typeof __dirname === "string" && __dirname) {
+      candidateDirs.add(__dirname);
+      candidateDirs.add(path.resolve(__dirname, ".."));
     }
   } catch {
-    // Ignore .env read errors in restricted environments
+    // ESM mode where __dirname may be undefined
+  }
+  try {
+    if (process.argv[1]) {
+      const entryDir = path.dirname(path.resolve(process.argv[1]));
+      candidateDirs.add(entryDir);
+      candidateDirs.add(path.resolve(entryDir, ".."));
+    }
+  } catch {
+    // Ignore argv path resolution errors
+  }
+
+  for (const dir of candidateDirs) {
+    for (const filename of [".env.local", ".env"]) {
+      try {
+        const envPath = path.resolve(dir, filename);
+        if (!fs.existsSync(envPath)) continue;
+        const raw = fs.readFileSync(envPath, "utf8");
+        for (const line of raw.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.startsWith("#")) continue;
+          const eqIdx = trimmed.indexOf("=");
+          if (eqIdx === -1) continue;
+          const key = trimmed.slice(0, eqIdx).trim();
+          let val = trimmed.slice(eqIdx + 1).trim();
+          if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+            val = val.slice(1, -1);
+          }
+          if (key && val && (!process.env[key] || !String(process.env[key]).trim())) {
+            process.env[key] = val;
+          }
+        }
+      } catch {
+        // Ignore .env read errors in restricted environments
+      }
+    }
   }
 }
 
@@ -364,16 +387,47 @@ function checkRateLimit(key: string, maxRequests: number, windowMs: number): boo
 // Server-side Supabase client helper (prefers SUPABASE_SERVICE_ROLE_KEY on server)
 let cachedServerSupabase: SupabaseClient | null = null;
 
+function resolveServerSupabaseCredentials(): { url: string; key: string } {
+  const readCreds = () => ({
+    url: (
+      process.env.SUPABASE_URL ||
+      process.env.VITE_SUPABASE_URL ||
+      process.env.NEXT_PUBLIC_SUPABASE_URL ||
+      ""
+    )
+      .trim()
+      .replace(/^["']|["']$/g, "")
+      .replace(/\/rest\/v1\/?$/i, "")
+      .replace(/\/+$/, ""),
+    key: (
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+      ""
+    )
+      .trim()
+      .replace(/^["']|["']$/g, ""),
+  });
+
+  let creds = readCreds();
+  if (!creds.url || !creds.key) {
+    // Retry loading local .env in case it mounted/updated after initial process boot
+    loadLocalEnv();
+    creds = readCreds();
+  }
+  return creds;
+}
+
 function getServerSupabase(): SupabaseClient | null {
   if (cachedServerSupabase) return cachedServerSupabase;
-  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").trim().replace(/\/+$/, "");
-  const key = (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    ""
-  ).trim();
-  if (!url || !key) return null;
+  const { url, key } = resolveServerSupabaseCredentials();
+  if (!url || !key) {
+    console.error(
+      `Server Supabase config missing: url=${url ? "set" : "MISSING"}, key=${key ? "set" : "MISSING"}`
+    );
+    return null;
+  }
   cachedServerSupabase = createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
@@ -3237,13 +3291,7 @@ app.all("/api/supabase-proxy/rest/v1/:table", async (req: AuthenticatedRequest, 
       liveAuthzCache.clear();
     }
 
-    const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").trim().replace(/\/+$/, "");
-    const supabaseKey = (
-      process.env.SUPABASE_SERVICE_ROLE_KEY ||
-      process.env.SUPABASE_ANON_KEY ||
-      process.env.VITE_SUPABASE_ANON_KEY ||
-      ""
-    ).trim();
+    const { url: supabaseUrl, key: supabaseKey } = resolveServerSupabaseCredentials();
 
     if (!supabaseUrl || !supabaseKey) {
       return res.status(503).json({ message: "Supabase server configuration is missing." });

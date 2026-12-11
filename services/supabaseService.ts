@@ -3937,40 +3937,71 @@ export const supabaseService = {
     ]);
     saveLocalDB('users', updated);
 
-    try {
-      const upsertPayload: Record<string, unknown> = {
-        id: normalizedUser.id,
-        username: normalizedUser.username,
-        full_name: normalizedUser.fullName,
-        role_id: normalizedUser.roleId,
-        branch_id: normalizedUser.branchId,
-        permissions: normalizedPerms,
-        status: normalizedUser.status || 'Active',
-        email: normalizedUser.email || null,
-        mobile: normalizedUser.mobile || null,
-        department: normalizedUser.department || null,
-        designation: normalizedUser.designation || null,
-        profile_photo: normalizedUser.profilePhoto || null,
-        account_created: normalizedUser.accountCreated || null,
-        password_updated_at: normalizedUser.passwordUpdatedAt || null,
-        force_password_change: normalizedUser.forcePasswordChange || false
-      };
-      if (passwordToStore) {
-        upsertPayload.password = passwordToStore;
+    const updatePayload: Record<string, unknown> = {
+      username: normalizedUser.username,
+      full_name: normalizedUser.fullName,
+      role_id: normalizedUser.roleId,
+      branch_id: normalizedUser.branchId,
+      permissions: normalizedPerms,
+      status: normalizedUser.status || 'Active',
+      email: normalizedUser.email || null,
+      mobile: normalizedUser.mobile || null,
+      department: normalizedUser.department || null,
+      designation: normalizedUser.designation || null,
+      profile_photo: normalizedUser.profilePhoto || null,
+      account_created: normalizedUser.accountCreated || null,
+      password_updated_at: normalizedUser.passwordUpdatedAt || null,
+      force_password_change: normalizedUser.forcePasswordChange || false
+    };
+    if (passwordToStore) {
+      updatePayload.password = passwordToStore;
+    }
+
+    const stripOptionalCols = (payload: Record<string, unknown>) => {
+      const next = { ...payload };
+      delete next.password_updated_at;
+      delete next.force_password_change;
+      return next;
+    };
+
+    // 1. Update existing user row in-place via PATCH so NOT NULL constraint on `password` is never triggered
+    //    when editing role, branch, status, or branch-access permissions without changing password.
+    if (normalizedUser.id) {
+      let updateRes = await supabase
+        .from('users')
+        .update(updatePayload)
+        .eq('id', normalizedUser.id)
+        .select('id');
+
+      if (updateRes.error) {
+        updateRes = await supabase
+          .from('users')
+          .update(stripOptionalCols(updatePayload))
+          .eq('id', normalizedUser.id)
+          .select('id');
       }
 
-      // Attempt 1: Full payload including password_updated_at & force_password_change
-      const { error } = await supabase.from('users').upsert(upsertPayload);
-      if (!error) return;
+      if (updateRes.error) {
+        throw new Error(`Failed to update user in Supabase: ${updateRes.error.message}`);
+      }
 
-      // Fallback 2: without optional new columns if table schema differs
-      const fallbackPayload = { ...upsertPayload };
-      delete fallbackPayload.password_updated_at;
-      delete fallbackPayload.force_password_change;
-      const { error: fbErr } = await supabase.from('users').upsert(fallbackPayload);
-      if (fbErr) throw fbErr;
-    } catch (e) {
-      console.warn("Failed to save user to Supabase (saved in local DB):", e);
+      if (Array.isArray(updateRes.data) && updateRes.data.length > 0) {
+        return;
+      }
+    }
+
+    // 2. Insert/Upsert for brand-new users (where row does not yet exist in Supabase)
+    const upsertPayload: Record<string, unknown> = {
+      id: normalizedUser.id,
+      ...updatePayload
+    };
+
+    const { error } = await supabase.from('users').upsert(upsertPayload);
+    if (!error) return;
+
+    const { error: fbErr } = await supabase.from('users').upsert(stripOptionalCols(upsertPayload));
+    if (fbErr) {
+      throw new Error(`Failed to save user to Supabase: ${fbErr.message}`);
     }
   },
   async deleteUser(id: string) {
